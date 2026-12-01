@@ -386,7 +386,7 @@ export function registerShifts(r: Router) {
       const counterOccupant = await q.one<any>(
         `SELECT s.id, u.name AS user_name, s.counter, s.counter_name_snapshot
          FROM shifts s
-         JOIN users u ON u.id = s.user_id
+         JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.active = true
          WHERE s.tenant_id = ?
            AND s.branch_id = ?
            AND s.status = 'open'
@@ -907,7 +907,7 @@ export function registerShifts(r: Router) {
     const existingShiftOccupant: any = await ctx.db.one(
       `SELECT s.id, s.user_id, u.name AS user_name, s.counter, s.counter_name_snapshot
        FROM shifts s
-       JOIN users u ON u.id = s.user_id
+       JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.active = true
        WHERE s.tenant_id = ?
          AND s.branch_id = ?
          AND s.status = 'open'

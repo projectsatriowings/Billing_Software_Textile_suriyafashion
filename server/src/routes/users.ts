@@ -5,6 +5,7 @@ import { bad, conflict, notFound, V, type Router } from '../http.ts';
 import { generateTemporaryPassword, hashPassword, newId, passwordProblem } from '../security.ts';
 import { parseEmail } from '../shopFields.ts';
 import { j } from '../db/index.ts';
+import { deleteUserSafely } from '../services/userDelete.ts';
 
 const view = (u: any) => {
   const parseAllowed = (v: any): string[] | null => {
@@ -37,7 +38,7 @@ const has = (o: any, k: string) => o != null && Object.prototype.hasOwnProperty.
 export function registerUsers(r: Router) {
   r.get('/api/users', requirePerm('users'), async (ctx) => {
     const isManager = ctx.user!.role === 'manager';
-    let rows = await ctx.db.query(`SELECT * FROM users WHERE tenant_id = ? ORDER BY created_at, id`, [ctx.user!.tenantId]);
+    let rows = await ctx.db.query(`SELECT * FROM users WHERE tenant_id = ? AND deleted_at IS NULL ORDER BY created_at, id`, [ctx.user!.tenantId]);
     if (isManager) {
       const allowed = new Set(ctx.user!.allowedLocations || [ctx.user!.assignedLocation || 'MAIN']);
       rows = rows.filter((u: any) => allowed.has(u.assignedLocation || u.assigned_location || 'MAIN'));
@@ -209,9 +210,8 @@ export function registerUsers(r: Router) {
     }
 
     await ctx.db.tx(async (q) => {
-      await q.exec('UPDATE branches SET manager_id = NULL WHERE manager_id = ? AND tenant_id = ?', [target.id, tenantId]);
-      await q.exec('DELETE FROM users WHERE id = ? AND tenant_id = ?', [target.id, tenantId]);
       await audit(q, ctx, { action: 'user.delete', entity: 'user', entityId: target.id, detail: { name: target.name, email: target.email, role: target.role } });
+      await deleteUserSafely(q, tenantId, { id: target.id, name: target.name, branchId: target.branchId ?? target.branch_id ?? null });
     });
 
     return { ok: true, deleted: target.id };

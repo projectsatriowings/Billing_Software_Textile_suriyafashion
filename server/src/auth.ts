@@ -55,7 +55,7 @@ export function makeAuthenticator(secret: string) {
       'SELECT * FROM users WHERE id = ? AND tenant_id = ?',
       [p.sub, p.tid],
     );
-    if (!u || !u.active || passwordStamp(u.passwordHash) !== p.ph) return null;
+    if (!u || !u.active || u.deletedAt || u.deleted_at || u.status === 'DISABLED' || passwordStamp(u.passwordHash) !== p.ph) return null;
     const parseAllowed = (v: any): string[] | null => {
       if (Array.isArray(v)) return v;
       if (typeof v === 'string') {
