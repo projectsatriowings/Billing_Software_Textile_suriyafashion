@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import esbuild from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -56,7 +56,7 @@ async function startDev() {
   // Automatically start cloudflared quick tunnel for effortless mobile scanner HTTPS (using http2 to prevent NAT/UDP drops)
   let tunnelProcess;
   try {
-    tunnelProcess = spawn('npx', ['-y', 'cloudflared', 'tunnel', '--protocol', 'http2', '--url', `http://localhost:${port}`], {
+    tunnelProcess = spawn(`npx -y cloudflared tunnel --protocol http2 --url http://localhost:${port}`, {
       shell: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -83,11 +83,14 @@ async function startDev() {
     console.warn('Could not launch automatic tunnel:', err);
   }
 
+  let cleanedUp = false;
   const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
     try {
       if (process.platform === 'win32') {
-        if (server.pid) spawn('taskkill', ['/pid', server.pid.toString(), '/f', '/t']);
-        if (tunnelProcess?.pid) spawn('taskkill', ['/pid', tunnelProcess.pid.toString(), '/f', '/t']);
+        if (server.pid) spawnSync('taskkill', ['/pid', server.pid.toString(), '/f', '/t'], { stdio: 'ignore' });
+        if (tunnelProcess?.pid) spawnSync('taskkill', ['/pid', tunnelProcess.pid.toString(), '/f', '/t'], { stdio: 'ignore' });
       } else {
         server.kill('SIGINT');
         tunnelProcess?.kill('SIGINT');
