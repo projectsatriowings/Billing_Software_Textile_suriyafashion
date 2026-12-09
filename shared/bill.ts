@@ -74,6 +74,23 @@ export interface PrintableBill {
   intra: boolean;
   placeState?: string | null;
   wholesale?: PrintableWholesaleMeta | null;
+  exchange?: {
+    exchangeId: string;
+    creditNoteNumber?: string | null;
+    origBillNumber?: string | null;
+    returnedLines: {
+      name: string;
+      qtyMilli: number;
+      priceMinor: number;
+      totalMinor: number;
+      condition?: string | null;
+    }[];
+    returnTotalMinor: number;
+    exchangeAdjustedMinor: number;
+    customerPayableMinor: number;
+    customerRefundMinor: number;
+    refundMode?: string | null;
+  } | null;
 }
 
 export const LABELS: Record<Lang, Record<string, string>> = {
@@ -90,6 +107,7 @@ export interface RenderOpts {
   qrSvg?: string; // pre-rendered QR (upi or link) as inline SVG
   qrCaption?: string;
   autoPrint?: boolean;
+  forcePaper?: 'thermal58' | 'thermal80' | 'wholesale_a4';
 }
 
 const money = (m: number) => fmtMoney(m, { plain: true });
@@ -364,6 +382,30 @@ function thermalCopy(bill: PrintableBill, tpl: PrintTemplate, L: Record<string, 
     ` : ''}
   </div>
 
+  <!-- EXCHANGE RETURNED ITEMS & CREDIT BREAKDOWN (IF EXCHANGE BILL) -->
+  ${bill.exchange ? `
+    <div style="margin:6px 0;padding:6px;border:1px dashed #334155;border-radius:4px;background:#f8fafc;">
+      <div class="rw sm" style="font-weight:800;">
+        <span>EXCHANGE REF: ${esc(bill.exchange.exchangeId)}</span>
+        ${bill.exchange.creditNoteNumber ? `<span>CN: #${esc(bill.exchange.creditNoteNumber)}</span>` : ''}
+      </div>
+      ${bill.exchange.origBillNumber ? `<div class="rw sm"><span>Against Original Bill:</span><b>#${esc(bill.exchange.origBillNumber)}</b></div>` : ''}
+      <div style="font-size:10px;font-weight:700;margin:4px 0 2px;border-bottom:1px solid #cbd5e1;">RETURNED ITEMS (CREDIT)</div>
+      ${bill.exchange.returnedLines.map((rl) => `
+        <div class="rw sm">
+          <span>↩ ${esc(rl.name)} × ${fmtQty(rl.qtyMilli)}${rl.condition && rl.condition !== 'resellable' ? ` [${esc(rl.condition)}]` : ''}</span>
+          <b>-₹${money(rl.totalMinor)}</b>
+        </div>
+      `).join('')}
+      <div style="border-top:1px dashed #94a3b8;margin-top:4px;padding-top:3px;">
+        <div class="rw sm"><span>Return Credit (${esc(bill.exchange.creditNoteNumber || 'CN')}):</span><b>₹${money(bill.exchange.returnTotalMinor)}</b></div>
+        <div class="rw sm"><span>Credit Adjusted to New Bill:</span><b>₹${money(bill.exchange.exchangeAdjustedMinor)}</b></div>
+        ${bill.exchange.customerPayableMinor > 0 ? `<div class="rw sm"><span>Additional Balance Paid:</span><b>₹${money(bill.exchange.customerPayableMinor)}</b></div>` : ''}
+        ${bill.exchange.customerRefundMinor > 0 ? `<div class="rw sm"><span>Refunded to Customer (${esc((bill.exchange.refundMode || 'cash').toUpperCase())}):</span><b>₹${money(bill.exchange.customerRefundMinor)}</b></div>` : ''}
+      </div>
+    </div>
+  ` : ''}
+
   <!-- PAYMENTS & TENDER CASH SECTION -->
   <div class="th-payment-section">
     <div class="rw th-tender-head">
@@ -371,6 +413,12 @@ function thermalCopy(bill: PrintableBill, tpl: PrintTemplate, L: Record<string, 
       <span>Amount</span>
     </div>
     ${paymentRows}
+    ${bill.exchange && bill.exchange.exchangeAdjustedMinor > 0 ? `
+      <div class="rw sm"><span>Exchange Credit (${esc(bill.exchange.creditNoteNumber || 'CN')})</span><b>₹${money(bill.exchange.exchangeAdjustedMinor)}</b></div>
+    ` : ''}
+    ${bill.exchange && bill.exchange.customerRefundMinor > 0 ? `
+      <div class="rw sm"><span>Cash/Refund Returned (${esc((bill.exchange.refundMode || 'cash').toUpperCase())})</span><b>-₹${money(bill.exchange.customerRefundMinor)}</b></div>
+    ` : ''}
     ${bill.tender && bill.tender.cashReceivedMinor > 0 ? `
       <div class="th-tender-details">
         <div class="rw"><span>${L.cashReceived}:</span><b>₹${money(bill.tender.cashReceivedMinor)}</b></div>
@@ -473,6 +521,16 @@ function a4Copy(bill: PrintableBill, tpl: PrintTemplate, L: Record<string, strin
       ` : ''}
       ${t.roundOffMinor !== 0 ? `<div class="rw"><span>${L.roundOff}</span><span>${t.roundOffMinor > 0 ? '+' : '-'}${money(Math.abs(t.roundOffMinor))}</span></div>` : ''}
       <div class="rw tot"><span>${L.total}</span><span>₹${money(t.totalMinor)}</span></div>
+      ${bill.exchange ? `
+        <div style="margin-top:6px;padding-top:6px;border-top:1px dashed #cbd5e1;">
+          <div class="rw sm"><span><b>Exchange Ref:</b> ${esc(bill.exchange.exchangeId)}</span><span><b>CN:</b> ${esc(bill.exchange.creditNoteNumber || '—')}</span></div>
+          ${bill.exchange.returnedLines.map((rl) => `<div class="rw sm"><span>Returned: ${esc(rl.name)} × ${fmtQty(rl.qtyMilli)}</span><span>-₹${money(rl.totalMinor)}</span></div>`).join('')}
+          <div class="rw sm"><span>Return Credit</span><span>₹${money(bill.exchange.returnTotalMinor)}</span></div>
+          <div class="rw sm"><span>Credit Adjusted</span><span>₹${money(bill.exchange.exchangeAdjustedMinor)}</span></div>
+          ${bill.exchange.customerRefundMinor > 0 ? `<div class="rw b"><span>Refunded (${esc((bill.exchange.refundMode || 'cash').toUpperCase())})</span><span>₹${money(bill.exchange.customerRefundMinor)}</span></div>` : ''}
+          ${bill.exchange.customerPayableMinor > 0 ? `<div class="rw b"><span>Additional Paid</span><span>₹${money(bill.exchange.customerPayableMinor)}</span></div>` : ''}
+        </div>
+      ` : ''}
       ${pays}
       ${bill.tender && bill.tender.cashReceivedMinor > 0 ? `
         <div class="rw"><span>${L.cashReceived}:</span><span>₹${money(bill.tender.cashReceivedMinor)}</span></div>
@@ -924,8 +982,10 @@ export function renderBillDoc(bill: PrintableBill, tpl: PrintTemplate, opts: Ren
   const L = LABELS[tpl.language] ?? LABELS.en;
   const isWholesale = bill.invoiceType === 'wholesale'
     || (!bill.invoiceType && (bill.wholesale?.invoiceType === 'wholesale' || tpl.paper === 'wholesale_a4'));
-  const effectivePaper = isWholesale ? 'wholesale_a4' : (tpl.paper === 'thermal58' ? 'thermal58' : 'thermal80');
-  const thermal = !isWholesale;
+  const effectivePaper = opts.forcePaper
+    ? opts.forcePaper
+    : (isWholesale ? 'wholesale_a4' : (tpl.paper === 'thermal58' ? 'thermal58' : 'thermal80'));
+  const thermal = effectivePaper === 'thermal58' || effectivePaper === 'thermal80';
   const labels = ['', L.copy2, L.copy3];
   const copies = Array.from({ length: tpl.copies }, (_, i) => (i === 0 ? (tpl.copies > 1 ? L.original : '') : labels[i]));
   const sections = copies.map((c) => {

@@ -196,6 +196,8 @@ export const RecentBillsBentoView: React.FC<RecentBillsBentoViewProps> = ({
 
     let cashMinor = 0;
     let digitalMinor = 0;
+    let cashRefundsMinor = 0;
+    let digitalRefundsMinor = 0;
 
     for (const inv of filteredInvoices) {
       if (inv.status === 'posted') {
@@ -207,23 +209,33 @@ export const RecentBillsBentoView: React.FC<RecentBillsBentoViewProps> = ({
             digitalMinor += p.amountMinor || 0;
           }
         }
+        if (inv.kind === 'credit_note' && (inv.refundAmountMinor || 0) > 0) {
+          const rm = (inv.refundMode || 'cash').toLowerCase();
+          if (rm === 'cash') {
+            cashRefundsMinor += inv.refundAmountMinor || 0;
+          } else if (rm !== 'store_credit' && rm !== 'advance') {
+            digitalRefundsMinor += inv.refundAmountMinor || 0;
+          }
+        }
       }
     }
 
-    const returnsInvs = filteredInvoices.filter(
-      (i) => i.kind === 'credit_note' || i.fullyReturned || ((i.returnedMinor || 0) > 0)
+    const netCashMinor = cashMinor - cashRefundsMinor;
+    const netDigitalMinor = digitalMinor - digitalRefundsMinor;
+
+    // Count each posted credit note once (avoid double-counting original invoices with returnedMinor)
+    const creditNoteInvs = filteredInvoices.filter(
+      (i) => i.kind === 'credit_note' && i.status === 'posted'
     );
-    const returnsMinor = filteredInvoices.reduce((sum, i) => {
-      if (i.kind === 'credit_note') return sum + (i.totalMinor || 0);
-      return sum + (i.returnedMinor || 0);
-    }, 0);
+    const returnsCount = creditNoteInvs.length;
+    const returnsMinor = creditNoteInvs.reduce((sum, i) => sum + (i.totalMinor || 0), 0);
 
     return {
       totalBillsCount,
       totalSalesMinor,
-      cashMinor,
-      digitalMinor,
-      returnsCount: returnsInvs.length,
+      cashMinor: netCashMinor,
+      digitalMinor: netDigitalMinor,
+      returnsCount,
       returnsMinor,
     };
   }, [filteredInvoices]);

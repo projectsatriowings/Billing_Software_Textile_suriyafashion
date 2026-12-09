@@ -141,7 +141,10 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
   }
 
   if (!res.ok) {
-    throw new Error(data?.error?.message || data?.message || `HTTP Error ${res.status}`);
+    const err: any = new Error(data?.error?.message || data?.message || `HTTP Error ${res.status}`);
+    err.status = res.status;
+    err.code = data?.error?.code || data?.code;
+    throw err;
   }
   return data as T;
 }
@@ -193,7 +196,10 @@ export async function apiBlob(
   if (!res.ok) {
     const errJson = await res.json().catch(() => ({}));
     const msg = errJson?.error?.message || errJson?.message || `Download failed with HTTP ${res.status}`;
-    throw new Error(msg);
+    const err: any = new Error(msg);
+    err.status = res.status;
+    err.code = errJson?.error?.code || errJson?.code;
+    throw err;
   }
 
   const contentType = res.headers.get('content-type') || '';
@@ -530,6 +536,11 @@ export interface Invoice {
   paidMinor: number;
   balanceMinor: number;
   returnedMinor?: number;
+  refundAmountMinor?: number;
+  refundMode?: string | null;
+  isExchange?: boolean;
+  exchangeId?: string | null;
+  exchangeAdjustedMinor?: number;
   creditNotes?: InvoiceCreditNoteSummary[];
   fullyReturned?: boolean;
   linkedInvoiceId?: string;
@@ -3658,6 +3669,223 @@ export const updateWholesaleCustomer = (id: string, payload: Partial<WholesaleCu
 export const deleteWholesaleCustomer = (id: string) =>
   api<{ ok: boolean; deleted: boolean }>(`/api/wholesale-customers/${encodeURIComponent(id)}`, {
     method: 'DELETE',
+  });
+
+export interface WholesaleInvoiceRecord {
+  id: string;
+  tenantId: string;
+  branchId: string | null;
+  branchName: string | null;
+  number: string;
+  kind: 'sale' | 'credit_note';
+  status: 'posted' | 'cancelled' | 'voided';
+  bdate: string;
+  wholesaleCustomerId: string | null;
+  customerName: string;
+  customerPhone: string | null;
+  customerGstin: string | null;
+  customerStateCode: string | null;
+  billingAddress: string | null;
+  shippingAddress: string | null;
+  contactPerson: string | null;
+  placeState: string | null;
+  intra: boolean;
+  applyGst: boolean;
+  subtotalMinor: number;
+  lineDiscountMinor: number;
+  billDiscountMinor: number;
+  discountMinor: number;
+  taxableMinor: number;
+  cgstMinor: number;
+  sgstMinor: number;
+  igstMinor: number;
+  roundOffMinor: number;
+  totalMinor: number;
+  paidMinor: number;
+  balanceMinor: number;
+  paymentStatus: 'paid' | 'partial' | 'unpaid' | 'voided';
+  paymentTerms: string | null;
+  linkedWholesaleInvoiceId: string | null;
+  shareToken: string | null;
+  custom?: Record<string, any>;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface WholesaleInvoicesKpis {
+  postedBilledMinor: number;
+  collectedReceiptsMinor: number;
+  khataOutstandingMinor: number;
+  creditNotesMinor: number;
+  salesCount: number;
+  creditNotesCount: number;
+}
+
+export interface WholesaleInvoiceLineRecord {
+  id: string;
+  pos: number;
+  itemId: string | null;
+  name: string;
+  sku: string | null;
+  hsn: string | null;
+  unit: string | null;
+  qtyMilli: number;
+  costMinor: number;
+  priceMinor: number;
+  discountMinor: number;
+  taxRateBp: number;
+  taxableMinor: number;
+  cgstMinor: number;
+  sgstMinor: number;
+  igstMinor: number;
+  totalMinor: number;
+  profitMinor: number;
+}
+
+export interface WholesalePaymentRecord {
+  id: string;
+  kind: 'receipt' | 'refund';
+  method: string;
+  amountMinor: number;
+  reference: string | null;
+  bdate: string | null;
+  note: string | null;
+  status: string;
+  createdAt: string;
+}
+
+export interface WholesaleSalesAnalysisResponse {
+  kpis: {
+    grossSalesMinor: number;
+    netTaxableMinor: number;
+    totalGstMinor: number;
+    cgstMinor: number;
+    sgstMinor: number;
+    igstMinor: number;
+    cogsMinor: number;
+    grossProfitMinor: number;
+    marginPercent: number;
+    outstandingReceivablesMinor: number;
+    returnsMinor: number;
+    invoiceCount: number;
+    returnsCount: number;
+  };
+  topBuyers: Array<{
+    buyerId: string | null;
+    buyerName: string;
+    gstin: string | null;
+    invoiceCount: number;
+    totalSalesMinor: number;
+    paidMinor: number;
+    balanceMinor: number;
+  }>;
+  topSkus: Array<{
+    itemId: string | null;
+    name: string;
+    sku: string | null;
+    hsn: string | null;
+    unit: string | null;
+    qtyMilli: number;
+    taxableMinor: number;
+    totalMinor: number;
+    profitMinor: number;
+    marginPercent: number;
+  }>;
+}
+
+export const createWholesaleInvoice = (payload: {
+  branchId?: string;
+  wholesaleCustomerId: string;
+  intra: boolean;
+  applyGst: boolean;
+  billDiscountMinor: number;
+  paidMinor: number;
+  paymentMethod: 'cash' | 'upi' | 'cheque' | 'credit' | 'bank';
+  reference?: string;
+  shippingAddress?: string;
+  paymentTerms?: string;
+  lines: Array<{
+    itemId: string;
+    name?: string;
+    hsn?: string;
+    unit?: string;
+    qtyMilli: number;
+    priceMinor: number;
+    discountMinor: number;
+    taxRateBp: number;
+  }>;
+}) =>
+  api<{
+    invoice: WholesaleInvoiceRecord;
+    lines: any[];
+    payments: any[];
+    shareToken: string;
+  }>('/api/wholesale/invoices', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const fetchWholesaleInvoices = (params?: {
+  from?: string;
+  to?: string;
+  status?: string;
+  search?: string;
+  branchId?: string;
+}) => {
+  const q = new URLSearchParams();
+  if (params?.from) q.set('from', params.from);
+  if (params?.to) q.set('to', params.to);
+  if (params?.status) q.set('status', params.status);
+  if (params?.search) q.set('search', params.search);
+  if (params?.branchId) q.set('branchId', params.branchId);
+  const qs = q.toString() ? `?${q.toString()}` : '';
+  return api<{ kpis: WholesaleInvoicesKpis; invoices: WholesaleInvoiceRecord[] }>(`/api/wholesale/invoices${qs}`);
+};
+
+export const fetchWholesaleInvoiceDetail = (id: string) =>
+  api<{
+    invoice: WholesaleInvoiceRecord;
+    customer: WholesaleCustomer | null;
+    lines: WholesaleInvoiceLineRecord[];
+    payments: WholesalePaymentRecord[];
+    creditNotes: WholesaleInvoiceRecord[];
+  }>(`/api/wholesale/invoices/${encodeURIComponent(id)}`);
+
+export const recordWholesaleInvoicePayment = (
+  id: string,
+  payload: { amountMinor: number; method: 'cash' | 'upi' | 'cheque' | 'bank'; reference?: string; note?: string }
+) =>
+  api<{ ok: boolean; invoice: WholesaleInvoiceRecord }>(`/api/wholesale/invoices/${encodeURIComponent(id)}/payments`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const deleteWholesaleInvoice = (id: string) =>
+  api<{ ok: boolean; deleted: string; number: string; restoredCount: number }>(
+    `/api/wholesale/invoices/${encodeURIComponent(id)}`,
+    { method: 'DELETE' }
+  );
+
+export const fetchWholesaleSalesAnalysis = (params?: { from?: string; to?: string; branchId?: string }) => {
+  const q = new URLSearchParams();
+  if (params?.from) q.set('from', params.from);
+  if (params?.to) q.set('to', params.to);
+  if (params?.branchId) q.set('branchId', params.branchId);
+  const qs = q.toString() ? `?${q.toString()}` : '';
+  return api<WholesaleSalesAnalysisResponse>(`/api/wholesale/sales-analysis${qs}`);
+};
+
+export const downloadWholesaleInvoicePdf = async (invoiceId: string): Promise<DownloadableInvoiceBlob> => {
+  const { blob, filename } = await apiBlob(`/api/wholesale/invoices/${encodeURIComponent(invoiceId)}/download-pdf`);
+  const resBlob = blob as DownloadableInvoiceBlob;
+  resBlob.filename = filename || `Wholesale_Invoice_${invoiceId}.pdf`;
+  return resBlob;
+};
+
+export const trackWholesaleWhatsapp = (invoiceId: string, phone: string) =>
+  api<{ ok: boolean; phone: string }>(`/api/wholesale/invoices/${encodeURIComponent(invoiceId)}/whatsapp-track`, {
+    method: 'POST',
+    body: JSON.stringify({ phone }),
   });
 
 export type { RoleModuleAccessConfig };

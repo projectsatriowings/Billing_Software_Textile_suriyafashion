@@ -330,11 +330,14 @@ export const DayClosingView: React.FC<DayClosingViewProps> = ({
     }
   }, [user.id, isCashierUser]);
 
-  const fmt = (minor: number = 0) =>
-    `₹${((minor || 0) / 100).toLocaleString('en-IN', {
+  const fmt = (minor: number = 0) => {
+    const val = minor || 0;
+    const sign = val < 0 ? '-' : '';
+    return `${sign}₹${(Math.abs(val) / 100).toLocaleString('en-IN', {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })}`;
+  };
 
   const fmtDateTime = (iso: string | null | undefined) => {
     if (!iso) return '—';

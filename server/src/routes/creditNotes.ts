@@ -443,6 +443,7 @@ export function registerCreditNotes(r: Router) {
           preparedLines.push({
             origLineId: origL.id,
             itemId: origL.itemId ?? origL.item_id,
+            variantId: origL.variantId ?? origL.variant_id ?? null,
             name: origL.name,
             hsn: origL.hsn,
             unit: origL.unit,
@@ -639,9 +640,13 @@ export function registerCreditNotes(r: Router) {
         const lineId = newId('inl');
         const origLineObj = origLineMap.get(cl.origLineId);
         let costMinor = Number(origLineObj?.costMinor ?? origLineObj?.cost_minor ?? 0);
+        if (!costMinor && cl.variantId) {
+          const varRow = await q.one<any>('SELECT cost_minor FROM variants WHERE id = ? AND tenant_id = ?', [cl.variantId, tenantId]);
+          costMinor = Number(varRow?.costMinor ?? varRow?.cost_minor ?? 0);
+        }
         if (!costMinor && cl.itemId) {
           const itemRow = await q.one<any>('SELECT cost_minor FROM items WHERE id = ?', [cl.itemId]);
-          costMinor = Number(itemRow?.cost_minor ?? 0);
+          costMinor = Number(itemRow?.costMinor ?? itemRow?.cost_minor ?? 0);
         }
 
         await q.exec(
@@ -649,8 +654,8 @@ export function registerCreditNotes(r: Router) {
             id, tenant_id, branch_id, invoice_id, pos, item_id, name, hsn, unit,
             qty_milli, price_minor, discount_minor, tax_rate_bp, inclusive,
             taxable_minor, cgst_minor, sgst_minor, igst_minor, total_minor,
-            reason, restock, orig_line_id, item_condition, cost_minor
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            reason, restock, orig_line_id, variant_id, item_condition, cost_minor
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             lineId,
             tenantId,
@@ -673,13 +678,14 @@ export function registerCreditNotes(r: Router) {
             cl.remarks ? `${cl.reason} (${cl.remarks})` : cl.reason,
             cl.restock,
             cl.origLineId,
+            cl.variantId || null,
             cl.condition || (cl.restock ? 'resellable' : 'damaged'),
             costMinor,
           ],
         );
 
         // Stock moves & Damaged Stock handling:
-        // - Resellable: Inward to sellable stock (location = 'MAIN')
+        // - Resellable: Inward to sellable stock (location = 'MAIN') and restore variant stock if applicable
         // - Damaged / Defective: Does NOT enter sellable stock; automatically records into damaged_stock table!
         if (cl.itemId) {
           const isDamagedOrDefective = cl.condition === 'damaged' || cl.condition === 'defective' || !cl.restock;
@@ -689,13 +695,14 @@ export function registerCreditNotes(r: Router) {
             const moveLocation = origInv.location || 'MAIN';
             await q.exec(
               `INSERT INTO stock_moves (
-                id, tenant_id, branch_id, item_id, location, qty_milli, kind, ref_type, ref_id, user_id, reason, created_at
-              ) VALUES (?, ?, ?, ?, ?, ?, 'return', 'credit_note', ?, ?, ?, NOW())`,
+                id, tenant_id, branch_id, item_id, variant_id, location, qty_milli, kind, ref_type, ref_id, user_id, reason, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, 'return', 'credit_note', ?, ?, ?, NOW())`,
               [
                 newId('sm'),
                 tenantId,
                 cnBranchId,
                 cl.itemId,
+                cl.variantId || null,
                 moveLocation,
                 cl.returnQtyMilli,
                 cnId,
@@ -703,6 +710,13 @@ export function registerCreditNotes(r: Router) {
                 `${cl.reason}${cl.remarks ? ' - ' + cl.remarks : ''} [resellable]`,
               ],
             );
+
+            if (cl.variantId) {
+              await q.exec(
+                `UPDATE variants SET stock_milli = stock_milli + ?, updated_at = now() WHERE id = ? AND tenant_id = ?`,
+                [cl.returnQtyMilli, cl.variantId, tenantId],
+              );
+            }
           } else {
             // Damaged / Defective customer return:
             // 1. Generate sequential damage number DMG-XXXX
@@ -1351,15 +1365,17 @@ export function registerCreditNotes(r: Router) {
       for (const l of lines) {
         const qtyMilli = Number(l.qtyMilli ?? l.qty_milli ?? 0);
         const itemId = l.itemId ?? l.item_id;
+        const variantId = l.variantId ?? l.variant_id ?? null;
         await q.exec(
           `INSERT INTO stock_moves (
-            id, tenant_id, branch_id, item_id, location, qty_milli, kind, ref_type, ref_id, user_id, reason, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 'adjust', 'credit_note_void', ?, ?, ?, NOW())`,
+            id, tenant_id, branch_id, item_id, variant_id, location, qty_milli, kind, ref_type, ref_id, user_id, reason, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'adjust', 'credit_note_void', ?, ?, ?, NOW())`,
           [
             newId('sm'),
             tenantId,
             cnBranchId,
             itemId,
+            variantId,
             cn.location || cnBranchCode || 'MAIN',
             -qtyMilli, // Negative move to take restocked quantity back out
             cn.id,
@@ -1367,6 +1383,12 @@ export function registerCreditNotes(r: Router) {
             `Voided Credit Note ${cn.number}: ${reason}`,
           ],
         );
+        if (variantId && qtyMilli > 0) {
+          await q.exec(
+            `UPDATE variants SET stock_milli = GREATEST(0, stock_milli - ?), updated_at = now() WHERE id = ? AND tenant_id = ?`,
+            [qtyMilli, variantId, tenantId],
+          );
+        }
       }
 
       const voidedItemIds = lines.map((l: any) => l.itemId ?? l.item_id).filter(Boolean) as string[];
