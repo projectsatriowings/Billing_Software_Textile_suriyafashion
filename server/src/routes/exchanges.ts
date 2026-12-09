@@ -818,7 +818,7 @@ export function registerExchanges(r: Router) {
     const custName = invSale?.customerName ?? invSale?.customer_name ?? invCn?.customerName ?? invCn?.customer_name ?? '';
     const custPhone = invSale?.customerPhone ?? invSale?.customer_phone ?? invCn?.customerPhone ?? invCn?.customer_phone ?? '';
     const cnRefundMode = invCn?.refundMode ?? invCn?.refund_mode ?? refunds[0]?.method ?? 'CASH';
-    const paymentMethodLabel = payments[0]?.method || 'CASH';
+    const paymentMethodLabel = payments[0]?.method ? String(payments[0].method).toUpperCase() : 'EXCHANGE';
 
     const formatQtyClean = (qMilli: unknown) => {
       const val = Number(qMilli ?? 0) / 1000;
