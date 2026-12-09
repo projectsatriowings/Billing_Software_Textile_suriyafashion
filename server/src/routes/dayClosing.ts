@@ -356,8 +356,14 @@ async function smartClosingAuditCore(db: Queryable, params: SmartAuditParams): P
      LIMIT 15`,
     [tenantId, branchId, bdate, ...shiftParams, ...cashierParams, ...counterParams],
   );
-  if (salesMismatches.length > 0) {
-    const totalDiffMinor = salesMismatches.reduce((acc: number, m: any) => {
+  const actualSalesMismatches = salesMismatches.filter((m: any) => {
+    const calcTotal = Number(m.taxableMinor ?? m.taxable_minor ?? (Number(m.subtotalMinor ?? m.subtotal_minor ?? 0) - Number(m.discountMinor ?? m.discount_minor ?? 0))) +
+      Number(m.cgstMinor ?? m.cgst_minor ?? 0) + Number(m.sgstMinor ?? m.sgst_minor ?? 0) +
+      Number(m.igstMinor ?? m.igst_minor ?? 0) + Number(m.roundOffMinor ?? m.round_off_minor ?? 0);
+    return Math.abs(Number(m.totalMinor ?? m.total_minor ?? 0) - calcTotal) > 5;
+  });
+  if (actualSalesMismatches.length > 0) {
+    const totalDiffMinor = actualSalesMismatches.reduce((acc: number, m: any) => {
       const calcTotal = Number(m.taxableMinor ?? m.taxable_minor ?? (Number(m.subtotalMinor ?? m.subtotal_minor ?? 0) - Number(m.discountMinor ?? m.discount_minor ?? 0))) +
         Number(m.cgstMinor ?? m.cgst_minor ?? 0) + Number(m.sgstMinor ?? m.sgst_minor ?? 0) +
         Number(m.igstMinor ?? m.igst_minor ?? 0) + Number(m.roundOffMinor ?? m.round_off_minor ?? 0);
@@ -369,13 +375,13 @@ async function smartClosingAuditCore(db: Queryable, params: SmartAuditParams): P
       detector: 'sales_mismatch',
       severity: 'critical',
       title: 'Invoice Sales Calculation Mismatch',
-      description: `${salesMismatches.length} completed invoice(s) have bill header totals that do not match line items or tax component sums.`,
+      description: `${actualSalesMismatches.length} completed invoice(s) have bill header totals that do not match line items or tax component sums.`,
       amountMinor: totalDiffMinor,
-      count: salesMismatches.length,
+      count: actualSalesMismatches.length,
       bdate,
       recommendedAction: 'Audit affected invoices to verify line items, discounts, and GST tax calculations.',
       details: {
-        affectedInvoices: salesMismatches.map((m: any) => ({
+        affectedInvoices: actualSalesMismatches.map((m: any) => ({
           id: m.id,
           number: m.number,
           totalMinor: Number(m.totalMinor ?? m.total_minor),
@@ -557,22 +563,18 @@ async function smartClosingAuditCore(db: Queryable, params: SmartAuditParams): P
      LEFT JOIN users u ON u.id = i.created_by
      WHERE i.tenant_id = ? AND i.branch_id = ? AND i.bdate = ? AND i.kind = 'credit_note' AND i.status = 'posted'
        ${shiftClause} ${cashierClause} ${counterClause}
-       AND (i.total_minor >= 200000 OR i.total_minor >= (
-         SELECT COALESCE(AVG(total_minor) * 1.5, 200000)
-         FROM invoices WHERE tenant_id = i.tenant_id AND branch_id = i.branch_id AND bdate = i.bdate AND kind = 'sale' AND status = 'posted'
-       ))
-     LIMIT 10`,
+     ORDER BY i.created_at DESC`,
     [tenantId, branchId, bdate, ...shiftParams, ...cashierParams, ...counterParams],
   );
 
-  if (unusualRefunds.length > 0) {
-    const refundTotalMinor = unusualRefunds.reduce((acc: number, r: any) => acc + Number(r.totalMinor ?? r.total_minor ?? 0), 0);
+  const refundTotalMinor = unusualRefunds.reduce((acc: number, r: any) => acc + Number(r.totalMinor ?? r.total_minor ?? 0), 0);
+  if (unusualRefunds.length > 0 && refundTotalMinor >= 200000) {
     registerIssue({
       id: 'det_unusual_refund',
       detector: 'unusual_refund',
       severity: 'warning',
       title: 'High-Value Return / Refund Detected',
-      description: `${unusualRefunds.length} return note(s) totaling ₹${(refundTotalMinor / 100).toFixed(2)} exceed ₹2,000 or 150% of the day’s average sales bill.`,
+      description: `${unusualRefunds.length} return note(s) totaling ₹${(refundTotalMinor / 100).toFixed(2)} exceed ₹2,000.00.`,
       amountMinor: refundTotalMinor,
       count: unusualRefunds.length,
       bdate,
@@ -2770,7 +2772,7 @@ export function registerDayClosing(r: Router) {
         COUNT(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN 1 END)::int AS invoices_count,
         COUNT(CASE WHEN i.kind = 'credit_note' AND i.status = 'posted' THEN 1 END)::int AS returns_count,
         COALESCE(SUM(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN i.total_minor ELSE 0 END), 0)::bigint AS gross_sales_minor,
-        COALESCE(SUM(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN i.discount_minor ELSE 0 END), 0)::bigint AS discounts_total_minor,
+        COALESCE(SUM(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN COALESCE(i.discount_minor, 0) + COALESCE((SELECT SUM(il.discount_minor) FROM invoice_lines il WHERE il.invoice_id = i.id), 0) ELSE 0 END), 0)::bigint AS discounts_total_minor,
         COALESCE(SUM(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN i.taxable_minor ELSE 0 END), 0)::bigint AS taxable_sales_minor,
         COALESCE(SUM(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN (i.cgst_minor + i.sgst_minor + i.igst_minor) ELSE 0 END), 0)::bigint AS gst_collected_minor,
         COALESCE(SUM(CASE WHEN i.kind = 'credit_note' AND i.status = 'posted' THEN i.total_minor ELSE 0 END), 0)::bigint AS returns_total_minor,
@@ -2798,7 +2800,7 @@ export function registerDayClosing(r: Router) {
         COUNT(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN 1 END)::int AS invoices_count,
         COUNT(CASE WHEN i.kind = 'credit_note' AND i.status = 'posted' THEN 1 END)::int AS returns_count,
         COALESCE(SUM(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN i.total_minor ELSE 0 END), 0)::bigint AS gross_sales_minor,
-        COALESCE(SUM(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN i.discount_minor ELSE 0 END), 0)::bigint AS discounts_total_minor,
+        COALESCE(SUM(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN COALESCE(i.discount_minor, 0) + COALESCE((SELECT SUM(il.discount_minor) FROM invoice_lines il WHERE il.invoice_id = i.id), 0) ELSE 0 END), 0)::bigint AS discounts_total_minor,
         COALESCE(SUM(CASE WHEN i.kind = 'credit_note' AND i.status = 'posted' THEN i.total_minor ELSE 0 END), 0)::bigint AS returns_total_minor,
         COALESCE(SUM(CASE WHEN i.status = 'posted' AND i.total_minor > i.paid_minor THEN (i.total_minor - i.paid_minor) ELSE 0 END), 0)::bigint AS credit_sales_minor
        FROM invoices i
@@ -3428,7 +3430,7 @@ export function registerDayClosing(r: Router) {
         COUNT(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN 1 END)::int AS invoices_count,
         COUNT(CASE WHEN i.kind = 'credit_note' AND i.status = 'posted' THEN 1 END)::int AS returns_count,
         COALESCE(SUM(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN i.total_minor ELSE 0 END), 0)::bigint AS gross_sales_minor,
-        COALESCE(SUM(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN i.discount_minor ELSE 0 END), 0)::bigint AS discounts_total_minor,
+        COALESCE(SUM(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN COALESCE(i.discount_minor, 0) + COALESCE((SELECT SUM(il.discount_minor) FROM invoice_lines il WHERE il.invoice_id = i.id), 0) ELSE 0 END), 0)::bigint AS discounts_total_minor,
         COALESCE(SUM(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN i.taxable_minor ELSE 0 END), 0)::bigint AS taxable_sales_minor,
         COALESCE(SUM(CASE WHEN i.kind = 'sale' AND i.status = 'posted' THEN (i.cgst_minor + i.sgst_minor + i.igst_minor) ELSE 0 END), 0)::bigint AS gst_collected_minor,
         COALESCE(SUM(CASE WHEN i.kind = 'credit_note' AND i.status = 'posted' THEN i.total_minor ELSE 0 END), 0)::bigint AS returns_total_minor,

@@ -583,36 +583,25 @@ export function registerSalesAnalysis(r: Router) {
     }
 
     const totalPaid = Object.values(modeTotals).reduce((a, b) => a + b, 0);
-    const paymentModes: PaymentModeBreakdown[] = [
-      {
-        mode: 'upi',
-        label: 'UPI',
-        totalMinor: modeTotals.upi,
-        sharePct: totalPaid > 0 ? Math.round((modeTotals.upi / totalPaid) * 100) : 0,
-        color: '#6366f1',
-      },
-      {
-        mode: 'cash',
-        label: 'Cash',
-        totalMinor: modeTotals.cash,
-        sharePct: totalPaid > 0 ? Math.round((modeTotals.cash / totalPaid) * 100) : 0,
-        color: '#3b82f6',
-      },
-      {
-        mode: 'card',
-        label: 'Card',
-        totalMinor: modeTotals.card,
-        sharePct: totalPaid > 0 ? Math.round((modeTotals.card / totalPaid) * 100) : 0,
-        color: '#06b6d4',
-      },
-      {
-        mode: 'credit',
-        label: 'Credit',
-        totalMinor: modeTotals.credit,
-        sharePct: totalPaid > 0 ? Math.round((modeTotals.credit / totalPaid) * 100) : 0,
-        color: '#f59e0b',
-      },
+    const rawModes = [
+      { mode: 'upi' as const, label: 'UPI', totalMinor: modeTotals.upi, color: '#6366f1' },
+      { mode: 'cash' as const, label: 'Cash', totalMinor: modeTotals.cash, color: '#3b82f6' },
+      { mode: 'card' as const, label: 'Card', totalMinor: modeTotals.card, color: '#06b6d4' },
+      { mode: 'credit' as const, label: 'Credit', totalMinor: modeTotals.credit, color: '#f59e0b' },
     ];
+    const exactPcts = rawModes.map((m) => (totalPaid > 0 ? (m.totalMinor / totalPaid) * 100 : 0));
+    const flooredPcts = exactPcts.map((p) => Math.floor(p));
+    let remainder = totalPaid > 0 ? 100 - flooredPcts.reduce((a, b) => a + b, 0) : 0;
+    const order = exactPcts
+      .map((p, idx) => ({ idx, frac: p - flooredPcts[idx] }))
+      .sort((a, b) => b.frac - a.frac);
+    for (let i = 0; i < remainder && i < order.length; i++) {
+      flooredPcts[order[i].idx] += 1;
+    }
+    const paymentModes: PaymentModeBreakdown[] = rawModes.map((m, idx) => ({
+      ...m,
+      sharePct: flooredPcts[idx],
+    }));
 
     // 8. Top Named Customers (excluding walk-ins)
     const topCustomerRows = await ctx.db.query<any>(
