@@ -400,6 +400,7 @@ export function registerReturnReports(r: Router) {
 
     // 5. DAILY GROSS PROFIT REPORT
     if (reportType === 'gross_profit') {
+      const expBranchClause = (!scope.isSuperAdminAll && scope.branchId) ? 'AND branch_id = ?' : '';
       const rows = await ctx.db.query<any>(
         `WITH daily_sales AS (
           SELECT bdate,
@@ -419,35 +420,69 @@ export function registerReturnReports(r: Router) {
         ),
         sales_cogs AS (
           SELECT i.bdate,
-                 COALESCE(SUM(il.qty_milli * COALESCE(il.cost_minor, it.cost_minor, 0) / 1000), 0)::bigint AS sold_cogs_minor
+                 COALESCE(SUM(il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000), 0)::bigint AS sold_cogs_minor
           FROM invoice_lines il
           JOIN invoices i ON i.id = il.invoice_id
-          LEFT JOIN items it ON it.id = il.item_id
+          LEFT JOIN items it ON it.id = il.item_id AND it.tenant_id = il.tenant_id
           WHERE i.tenant_id = ? AND i.kind = 'sale' AND i.status = 'posted'
             AND i.bdate >= ? AND i.bdate <= ? ${branchFilterSql}
           GROUP BY i.bdate
         ),
         returned_cogs AS (
           SELECT i.bdate,
-                 COALESCE(SUM(il.qty_milli * COALESCE(il.cost_minor, it.cost_minor, 0) / 1000), 0)::bigint AS restock_cogs_minor
+                 COALESCE(SUM(il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000), 0)::bigint AS restock_cogs_minor
           FROM invoice_lines il
           JOIN invoices i ON i.id = il.invoice_id
-          LEFT JOIN items it ON it.id = il.item_id
+          LEFT JOIN items it ON it.id = il.item_id AND it.tenant_id = il.tenant_id
           WHERE i.tenant_id = ? AND i.kind = 'credit_note' AND i.status = 'posted'
-            AND (il.item_condition = 'resellable' OR il.restock = TRUE)
             AND i.bdate >= ? AND i.bdate <= ? ${branchFilterSql}
           GROUP BY i.bdate
+        ),
+        cn_profit AS (
+          SELECT
+            cn.id,
+            cn.bdate AS return_date,
+            orig.bdate AS orig_date,
+            cn.total_minor AS cn_total_minor,
+            COALESCE(SUM(il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000), 0)::bigint AS cn_cogs_minor
+          FROM invoices cn
+          JOIN invoices orig ON orig.id = cn.linked_invoice_id AND orig.tenant_id = cn.tenant_id
+          LEFT JOIN invoice_lines il ON il.invoice_id = cn.id
+          LEFT JOIN items it ON it.id = il.item_id AND it.tenant_id = il.tenant_id
+          WHERE cn.tenant_id = ? AND cn.kind = 'credit_note' AND cn.status = 'posted'
+            AND cn.bdate >= ? AND cn.bdate <= ? ${branchFilterSql.replace('i.branch_id', 'cn.branch_id')}
+            AND orig.bdate IS NOT NULL AND orig.bdate != cn.bdate
+          GROUP BY cn.id, cn.bdate, orig.bdate, cn.total_minor
+        ),
+        linked_out AS (
+          SELECT orig_date AS bdate,
+                 COALESCE(SUM(-(cn_total_minor - cn_cogs_minor)), 0)::bigint AS linked_returns_minor
+          FROM cn_profit
+          GROUP BY orig_date
+        ),
+        linked_in AS (
+          SELECT return_date AS bdate,
+                 COALESCE(SUM(-(cn_total_minor - cn_cogs_minor)), 0)::bigint AS cross_date_reversal_on_date_minor
+          FROM cn_profit
+          GROUP BY return_date
         ),
         daily_expenses AS (
           SELECT expense_date AS bdate,
                  COALESCE(SUM(total_minor), 0)::bigint AS expenses_minor
           FROM expenses
           WHERE tenant_id = ? AND status = 'posted'
-            AND expense_date >= ? AND expense_date <= ?
+            AND expense_date >= ? AND expense_date <= ? ${expBranchClause}
           GROUP BY expense_date
+        ),
+        all_dates AS (
+          SELECT bdate FROM daily_sales
+          UNION
+          SELECT bdate FROM daily_returns
+          UNION
+          SELECT bdate FROM daily_expenses
         )
         SELECT
-          ds.bdate AS date,
+          ad.bdate AS date,
           COALESCE(ds.gross_sales_minor, 0)::bigint AS gross_sales_minor,
           COALESCE(dr.returns_minor, 0)::bigint AS returns_minor,
           (COALESCE(ds.gross_sales_minor, 0) - COALESCE(dr.returns_minor, 0))::bigint AS net_sales_minor,
@@ -456,22 +491,36 @@ export function registerReturnReports(r: Router) {
           (COALESCE(sc.sold_cogs_minor, 0) - COALESCE(rc.restock_cogs_minor, 0))::bigint AS net_cogs_minor,
           ((COALESCE(ds.gross_sales_minor, 0) - COALESCE(dr.returns_minor, 0)) -
            (COALESCE(sc.sold_cogs_minor, 0) - COALESCE(rc.restock_cogs_minor, 0)))::bigint AS gross_profit_minor,
+          (COALESCE(ds.gross_sales_minor, 0) - COALESCE(sc.sold_cogs_minor, 0))::bigint AS new_sale_profit_minor,
+          (-(COALESCE(dr.returns_minor, 0) - COALESCE(rc.restock_cogs_minor, 0)))::bigint AS return_date_reversal_minor,
+          (((COALESCE(ds.gross_sales_minor, 0) - COALESCE(dr.returns_minor, 0)) -
+            (COALESCE(sc.sold_cogs_minor, 0) - COALESCE(rc.restock_cogs_minor, 0))) -
+           COALESCE(li.cross_date_reversal_on_date_minor, 0))::bigint AS original_profit_minor,
+          COALESCE(lo.linked_returns_minor, 0)::bigint AS linked_returns_minor,
+          ((((COALESCE(ds.gross_sales_minor, 0) - COALESCE(dr.returns_minor, 0)) -
+             (COALESCE(sc.sold_cogs_minor, 0) - COALESCE(rc.restock_cogs_minor, 0))) -
+            COALESCE(li.cross_date_reversal_on_date_minor, 0)) +
+           COALESCE(lo.linked_returns_minor, 0))::bigint AS adjusted_profit_minor,
           COALESCE(de.expenses_minor, 0)::bigint AS operating_expenses_minor,
           (((COALESCE(ds.gross_sales_minor, 0) - COALESCE(dr.returns_minor, 0)) -
            (COALESCE(sc.sold_cogs_minor, 0) - COALESCE(rc.restock_cogs_minor, 0))) -
            COALESCE(de.expenses_minor, 0))::bigint AS net_profit_minor
-        FROM daily_sales ds
-        LEFT JOIN daily_returns dr ON dr.bdate = ds.bdate
-        LEFT JOIN sales_cogs sc ON sc.bdate = ds.bdate
-        LEFT JOIN returned_cogs rc ON rc.bdate = ds.bdate
-        LEFT JOIN daily_expenses de ON de.bdate = ds.bdate
-        ORDER BY ds.bdate DESC`,
+        FROM all_dates ad
+        LEFT JOIN daily_sales ds ON ds.bdate = ad.bdate
+        LEFT JOIN daily_returns dr ON dr.bdate = ad.bdate
+        LEFT JOIN sales_cogs sc ON sc.bdate = ad.bdate
+        LEFT JOIN returned_cogs rc ON rc.bdate = ad.bdate
+        LEFT JOIN linked_out lo ON lo.bdate = ad.bdate
+        LEFT JOIN linked_in li ON li.bdate = ad.bdate
+        LEFT JOIN daily_expenses de ON de.bdate = ad.bdate
+        ORDER BY ad.bdate DESC`,
         [
           tenantId, startDate, endDate, ...branchParams,
           tenantId, startDate, endDate, ...branchParams,
           tenantId, startDate, endDate, ...branchParams,
           tenantId, startDate, endDate, ...branchParams,
-          tenantId, startDate, endDate,
+          tenantId, startDate, endDate, ...branchParams,
+          tenantId, startDate, endDate, ...branchParams,
         ],
       );
       const normalizedRows = normalizeReportRows(rows, reportType);
@@ -500,8 +549,8 @@ export function registerReturnReports(r: Router) {
           il.unit,
           il.price_minor::bigint AS price_minor,
           il.total_minor::bigint AS total_return_amount_minor,
-          COALESCE(il.cost_minor, it.cost_minor, 0)::bigint AS unit_cost_minor,
-          (il.qty_milli * COALESCE(il.cost_minor, it.cost_minor, 0) / 1000)::bigint AS total_cost_value_minor,
+          COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)::bigint AS unit_cost_minor,
+          (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000)::bigint AS total_cost_value_minor,
           il.reason,
           cn.customer_name,
           u.name AS processed_by

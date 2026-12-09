@@ -32,6 +32,53 @@ async function getBranchIds(db: Queryable, tenantId: string, rawBranchId?: strin
   return [rawBranchId];
 }
 
+async function resolveDayClosingBranch(
+  db: Queryable,
+  tenantId: string,
+  scope: { isSuperAdminAll: boolean; branchId: string | null },
+  rawInput?: unknown,
+): Promise<{ isAll: boolean; branchId: string; branchCode: string; rawBranch: string }> {
+  const rawBranch = String(
+    (!scope.isSuperAdminAll && scope.branchId)
+      ? scope.branchId
+      : (rawInput || scope.branchId || 'MAIN'),
+  ).trim();
+  if (rawBranch.toLowerCase() === 'all') {
+    const branches = await db.query<any>(
+      `SELECT id, code, name FROM branches
+       WHERE tenant_id = ? AND (deleted_at IS NULL OR active = true)
+       ORDER BY (UPPER(code) = 'MAIN') DESC, created_at ASC`,
+      [tenantId],
+    );
+    if (branches.length === 1) {
+      return {
+        isAll: false,
+        branchId: branches[0].id,
+        branchCode: branches[0].code || 'MAIN',
+        rawBranch,
+      };
+    }
+    return {
+      isAll: branches.length > 1,
+      branchId: branches[0]?.id || 'MAIN',
+      branchCode: branches[0]?.code || 'MAIN',
+      rawBranch,
+    };
+  }
+  const branchRecord = await db.one<any>(
+    `SELECT id, code, name FROM branches
+     WHERE tenant_id = ? AND (id = ? OR UPPER(code) = UPPER(?)) AND (deleted_at IS NULL OR active = true)
+     LIMIT 1`,
+    [tenantId, rawBranch, rawBranch],
+  );
+  return {
+    isAll: false,
+    branchId: branchRecord?.id || scope.branchId || rawBranch,
+    branchCode: branchRecord?.code || rawBranch,
+    rawBranch,
+  };
+}
+
 // ============================================================================
 // SMART CLOSING AUDIT & DETECTOR ENGINE
 // ============================================================================
@@ -774,17 +821,14 @@ export function registerDayClosing(r: Router) {
     const scope = await resolveBranchScope(ctx);
     const todayStr = new Date().toISOString().slice(0, 10);
     const bdate = String(ctx.query.bdate || todayStr).trim();
-    const rawBranch = String(ctx.query.branchId || ctx.query.branch || (scope.branchId ?? 'MAIN')).trim();
-
-    // Resolve canonical branch ID and Code
-    const branchRecord = await ctx.db.one<any>(
-      `SELECT id, code, name FROM branches
-       WHERE tenant_id = ? AND (id = ? OR UPPER(code) = UPPER(?)) AND (deleted_at IS NULL OR active = true)
-       LIMIT 1`,
-      [tenantId, rawBranch, rawBranch],
+    const { isAll, branchId, branchCode, rawBranch } = await resolveDayClosingBranch(
+      ctx.db,
+      tenantId,
+      scope,
+      ctx.query.branchId || ctx.query.branch,
     );
-    const branchId = branchRecord?.id || scope.branchId || rawBranch;
-    const branchCode = branchRecord?.code || rawBranch;
+    const invBranchFilter = isAll ? '' : ' AND i.branch_id = ?';
+    const invBranchParams = isAll ? [] : [branchId];
 
     // Everything below only reads, and its ~25 queries do not depend on each other, so they are
     // sent to the database together instead of one by one (see runWithParallelReads).
@@ -943,9 +987,9 @@ export function registerDayClosing(r: Router) {
         COALESCE(SUM(cgst_minor + sgst_minor + igst_minor), 0)::bigint AS gst_collected_minor,
         COUNT(DISTINCT NULLIF(customer_phone, ''))::int AS unique_customers_count
        FROM invoices i
-       WHERE i.tenant_id = ? AND i.branch_id = ? AND i.bdate = ? AND i.status = 'posted' AND i.kind = 'sale'
+       WHERE i.tenant_id = ? ${invBranchFilter} AND i.bdate = ? AND i.status = 'posted' AND i.kind = 'sale'
          ${shiftClause} ${cashierClause} ${counterClause}`,
-      [tenantId, branchId, bdate, ...shiftParams, ...cashierParams, ...counterParams],
+      [tenantId, ...invBranchParams, bdate, ...shiftParams, ...cashierParams, ...counterParams],
     );
 
     // Returns Summary (kind = 'credit_note')
@@ -955,27 +999,27 @@ export function registerDayClosing(r: Router) {
         COALESCE(SUM(total_minor), 0)::bigint AS returns_total_minor,
         COALESCE(SUM(taxable_minor), 0)::bigint AS returns_taxable_minor
        FROM invoices i
-       WHERE i.tenant_id = ? AND i.branch_id = ? AND i.bdate = ? AND i.status = 'posted' AND i.kind = 'credit_note'
+       WHERE i.tenant_id = ? ${invBranchFilter} AND i.bdate = ? AND i.status = 'posted' AND i.kind = 'credit_note'
          ${shiftClause} ${cashierClause} ${counterClause}`,
-      [tenantId, branchId, bdate, ...shiftParams, ...cashierParams, ...counterParams],
+      [tenantId, ...invBranchParams, bdate, ...shiftParams, ...cashierParams, ...counterParams],
     );
 
     // Cancelled / Voided Invoices
     const voidedRow = await db.one<any>(
       `SELECT COUNT(*)::int AS voided_count, COALESCE(SUM(i.total_minor), 0)::bigint AS voided_total_minor
        FROM invoices i
-       WHERE i.tenant_id = ? AND i.branch_id = ? AND i.bdate = ? AND i.status = 'voided'
+       WHERE i.tenant_id = ? ${invBranchFilter} AND i.bdate = ? AND i.status = 'voided'
          ${shiftClause} ${cashierClause} ${counterClause}`,
-      [tenantId, branchId, bdate, ...shiftParams, ...cashierParams, ...counterParams],
+      [tenantId, ...invBranchParams, bdate, ...shiftParams, ...cashierParams, ...counterParams],
     );
 
-    // Customer Outstanding (Credit / Partial unpaid invoices for this date)
+    // Customer Outstanding (Credit / Partial unpaid sale invoices for this date)
     const outstandingRow = await db.one<any>(
       `SELECT COALESCE(SUM(i.total_minor - i.paid_minor), 0)::bigint AS outstanding_minor
        FROM invoices i
-       WHERE i.tenant_id = ? AND i.branch_id = ? AND i.bdate = ? AND i.status = 'posted' AND i.total_minor > i.paid_minor
+       WHERE i.tenant_id = ? ${invBranchFilter} AND i.bdate = ? AND i.status = 'posted' AND i.kind = 'sale' AND i.total_minor > i.paid_minor
          ${shiftClause} ${cashierClause} ${counterClause}`,
-      [tenantId, branchId, bdate, ...shiftParams, ...cashierParams, ...counterParams],
+      [tenantId, ...invBranchParams, bdate, ...shiftParams, ...cashierParams, ...counterParams],
     );
 
     // Product Quantity & Lines Totals
@@ -985,14 +1029,15 @@ export function registerDayClosing(r: Router) {
         COALESCE(SUM(il.qty_milli), 0)::bigint AS total_qty_milli
        FROM invoice_lines il
        JOIN invoices i ON i.id = il.invoice_id
-       WHERE i.tenant_id = ? AND i.branch_id = ? AND i.bdate = ? AND i.status = 'posted' AND i.kind = 'sale'
+       WHERE i.tenant_id = ? ${invBranchFilter} AND i.bdate = ? AND i.status = 'posted' AND i.kind = 'sale'
          ${shiftClause} ${cashierClause} ${counterClause}`,
-      [tenantId, branchId, bdate, ...shiftParams, ...cashierParams, ...counterParams],
+      [tenantId, ...invBranchParams, bdate, ...shiftParams, ...cashierParams, ...counterParams],
     );
 
     const grossSalesMinor = Number(salesRow?.grossSalesMinor ?? salesRow?.gross_sales_minor ?? 0);
     const returnsTotalMinor = Number(returnsRow?.returnsTotalMinor ?? returnsRow?.returns_total_minor ?? 0);
-    const netSalesMinor = Math.max(0, grossSalesMinor - returnsTotalMinor);
+    // Never floor at 0: Net Sales = Gross Sales - Returns (can be negative on high-return days)
+    const netSalesMinor = grossSalesMinor - returnsTotalMinor;
     const invoicesCount = Number(salesRow?.invoicesCount ?? salesRow?.invoices_count ?? 0);
     const returnsCount = Number(returnsRow?.returnsCount ?? returnsRow?.returns_count ?? 0);
     const discountsTotalMinor = Number(salesRow?.discountsTotalMinor ?? salesRow?.discounts_total_minor ?? 0);
@@ -1032,9 +1077,9 @@ export function registerDayClosing(r: Router) {
     const exchangeAdjustRow = await db.one<any>(
       `SELECT COALESCE(SUM(i.exchange_adjusted_minor), 0)::bigint AS exchange_adjusted_minor
        FROM invoices i
-       WHERE i.tenant_id = ? AND i.branch_id = ? AND i.bdate = ? AND i.is_exchange = TRUE AND i.kind = 'sale'
+       WHERE i.tenant_id = ? ${invBranchFilter} AND i.bdate = ? AND i.is_exchange = TRUE AND i.kind = 'sale'
          ${shiftClause} ${cashierClause} ${counterClause}`,
-      [tenantId, branchId, bdate, ...shiftParams, ...cashierParams, ...counterParams],
+      [tenantId, ...invBranchParams, bdate, ...shiftParams, ...cashierParams, ...counterParams],
     );
 
     const cashRefundsPaidMinor = Number(refundsRow?.cashRefundsMinor ?? refundsRow?.cash_refunds_minor ?? 0);
@@ -1050,9 +1095,9 @@ export function registerDayClosing(r: Router) {
         COALESCE(SUM(CASE WHEN i.kind = 'sale' THEN i.total_minor ELSE 0 END), 0)::bigint AS new_sold_minor,
         COALESCE(SUM(CASE WHEN i.kind = 'credit_note' THEN i.total_minor ELSE 0 END), 0)::bigint AS old_returned_minor
        FROM invoices i
-       WHERE i.tenant_id = ? AND i.branch_id = ? AND i.bdate = ? AND i.is_exchange = TRUE AND i.status = 'posted'
+       WHERE i.tenant_id = ? ${invBranchFilter} AND i.bdate = ? AND i.is_exchange = TRUE AND i.status = 'posted'
          ${shiftClause} ${cashierClause} ${counterClause}`,
-      [tenantId, branchId, bdate, ...shiftParams, ...cashierParams, ...counterParams],
+      [tenantId, ...invBranchParams, bdate, ...shiftParams, ...cashierParams, ...counterParams],
     );
 
     const exchangesCount = Number(exchangeStatsRow?.exchangesCount ?? exchangeStatsRow?.exchanges_count ?? 0);
@@ -1072,8 +1117,8 @@ export function registerDayClosing(r: Router) {
          AND (p.status IS NULL OR p.status = 'posted')
          AND (p.bdate = ? OR (p.bdate IS NULL AND (p.created_at)::date = ?::date))
       AND COALESCE(p.is_late_sale, FALSE) = FALSE
-         AND (p.invoice_id IS NULL OR i.branch_id IS NULL OR i.branch_id = ?)`;
-    const paymentParams: any[] = [tenantId, bdate, bdate, branchId];
+         ${isAll ? '' : 'AND (p.invoice_id IS NULL OR i.branch_id IS NULL OR i.branch_id = ?)'}`;
+    const paymentParams: any[] = isAll ? [tenantId, bdate, bdate] : [tenantId, bdate, bdate, branchId];
     if (shiftId) {
       paymentSql += ' AND (i.shift_id = ? OR p.shift_id = ?)';
       paymentParams.push(shiftId, shiftId);
@@ -1166,33 +1211,31 @@ export function registerDayClosing(r: Router) {
     const expectedClosingCashMinor =
       openingCashMinor + cashCollectionsMinor - cashRefundsPaidMinor - cashExpensesMinor - cashOutMinor + cashInMinor;
 
-    // Profit & COGS Summary
-    // COGS for sales using historical snapshot cost on invoice_lines
+    // Profit & COGS Summary (matches Sales Analytics: COGS = Sales COGS - Return COGS, unfloored)
     const salesCogsRow = await db.one<any>(
       `SELECT COALESCE(SUM(il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000), 0)::bigint AS cogs_minor
        FROM invoice_lines il
        JOIN invoices i ON i.id = il.invoice_id
        LEFT JOIN items it ON it.id = il.item_id
-       WHERE i.tenant_id = ? AND i.branch_id = ? AND i.bdate = ? AND i.kind = 'sale' AND i.status = 'posted'
+       WHERE i.tenant_id = ? ${invBranchFilter} AND i.bdate = ? AND i.kind = 'sale' AND i.status = 'posted'
          ${shiftClause} ${cashierClause} ${counterClause}`,
-      [tenantId, branchId, bdate, ...shiftParams, ...cashierParams, ...counterParams],
+      [tenantId, ...invBranchParams, bdate, ...shiftParams, ...cashierParams, ...counterParams],
     );
     const cogsMinor = Number(salesCogsRow?.cogsMinor ?? salesCogsRow?.cogs_minor ?? 0);
 
-    // Returned COGS: ONLY for resellable items
+    // Returned COGS across posted credit notes
     const returnedCogsRow = await db.one<any>(
       `SELECT COALESCE(SUM(il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000), 0)::bigint AS returned_cogs_minor
        FROM invoice_lines il
        JOIN invoices i ON i.id = il.invoice_id
        LEFT JOIN items it ON it.id = il.item_id
-       WHERE i.tenant_id = ? AND i.branch_id = ? AND i.bdate = ? AND i.kind = 'credit_note' AND i.status = 'posted'
-         AND (il.item_condition IS NULL OR il.item_condition = 'resellable')
+       WHERE i.tenant_id = ? ${invBranchFilter} AND i.bdate = ? AND i.kind = 'credit_note' AND i.status = 'posted'
          ${shiftClause} ${cashierClause} ${counterClause}`,
-      [tenantId, branchId, bdate, ...shiftParams, ...cashierParams, ...counterParams],
+      [tenantId, ...invBranchParams, bdate, ...shiftParams, ...cashierParams, ...counterParams],
     );
     const returnedCogsMinor = Number(returnedCogsRow?.returnedCogsMinor ?? returnedCogsRow?.returned_cogs_minor ?? 0);
 
-    const netCogsMinor = Math.max(0, cogsMinor - returnedCogsMinor);
+    const netCogsMinor = cogsMinor - returnedCogsMinor;
     const grossProfitMinor = netSalesMinor - netCogsMinor;
     const netProfitMinor = grossProfitMinor - operatingExpensesMinor;
 
@@ -1595,7 +1638,7 @@ export function registerDayClosing(r: Router) {
     const scope = await resolveBranchScope(ctx);
     const todayStr = new Date().toISOString().slice(0, 10);
     const bdate = String(ctx.query.bdate || ctx.query.date || todayStr).trim();
-    const branchId = (!scope.isSuperAdminAll && scope.branchId) ? scope.branchId : String(ctx.query.branchId || 'MAIN').trim();
+    const { branchId } = await resolveDayClosingBranch(ctx.db, tenantId, scope, ctx.query.branchId);
     const shiftId = ctx.query.shiftId ? String(ctx.query.shiftId).trim() : null;
     const userRole = String(ctx.user!.role || '').toUpperCase();
     const isCashier = userRole === 'CASHIER' || userRole === 'COUNTER';
@@ -1628,11 +1671,12 @@ export function registerDayClosing(r: Router) {
   // --------------------------------------------------------------------------
   r.post('/api/day-closing/submit', requirePerm('shift'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
+    const scope = await resolveBranchScope(ctx);
     const b = ctx.body ?? {};
 
     const todayStr = new Date().toISOString().slice(0, 10);
     const bdate = String(b.bdate || todayStr).trim();
-    const branchId = String(b.branchId || ctx.user!.assignedLocation || 'MAIN').trim();
+    const { branchId } = await resolveDayClosingBranch(ctx.db, tenantId, scope, b.branchId);
     const shiftId = b.shiftId ? String(b.shiftId).trim() : null;
     const actualCashMinor = V.int(b.actualCashMinor, 'Actual closing cash', { min: 0 });
     const remarks = V.optStr(b.remarks, 'Closing remarks', 500);
@@ -1686,7 +1730,7 @@ export function registerDayClosing(r: Router) {
 
       const grossSalesMinor = Number(salesRow?.total || 0);
       const returnsTotalMinor = Number(returnsRow?.total || 0);
-      const netSalesMinor = Math.max(0, grossSalesMinor - returnsTotalMinor);
+      const netSalesMinor = grossSalesMinor - returnsTotalMinor;
       const invoicesCount = Number(salesRow?.count || 0);
       const returnsCount = Number(returnsRow?.count || 0);
 
@@ -1805,12 +1849,11 @@ export function registerDayClosing(r: Router) {
         `SELECT COALESCE(SUM(il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000), 0)::bigint AS cogs
          FROM invoice_lines il JOIN invoices i ON i.id = il.invoice_id LEFT JOIN items it ON it.id = il.item_id
          WHERE i.tenant_id = ? AND i.branch_id = ? AND i.bdate = ? AND i.kind = 'credit_note' AND i.status = 'posted'
-           AND (il.item_condition IS NULL OR il.item_condition = 'resellable')
            ${shiftClause} ${cashierClause}`,
         [tenantId, branchId, bdate, ...shiftParams, ...cashierParams],
       );
       const returnedCogsMinor = Number(retCogsRow?.cogs || 0);
-      const netCogsMinor = Math.max(0, cogsMinor - returnedCogsMinor);
+      const netCogsMinor = cogsMinor - returnedCogsMinor;
       const grossProfitMinor = netSalesMinor - netCogsMinor;
       const netProfitMinor = grossProfitMinor - operatingExpensesMinor;
 
@@ -1991,7 +2034,7 @@ export function registerDayClosing(r: Router) {
       );
       const grossSalesMinor = Number(salesRow?.total || 0);
       const returnsTotalMinor = Number(returnsRow?.total || 0);
-      const netSalesMinor = Math.max(0, grossSalesMinor - returnsTotalMinor);
+      const netSalesMinor = grossSalesMinor - returnsTotalMinor;
       const invoicesCount = Number(salesRow?.count || 0);
       const returnsCount = Number(returnsRow?.count || 0);
 
@@ -2250,7 +2293,6 @@ export function registerDayClosing(r: Router) {
         `SELECT COALESCE(SUM(il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000), 0)::bigint AS cogs
          FROM invoice_lines il JOIN invoices i ON i.id = il.invoice_id LEFT JOIN items it ON it.id = il.item_id
          WHERE i.tenant_id = ? AND i.bdate = ? AND (i.kind = 'credit_note' OR i.kind = 'return') AND i.status = 'posted'
-           AND (il.item_condition IS NULL OR il.item_condition = 'resellable')
            ${iBranchFilter}`,
         [tenantId, dateStr, ...iBranchParams],
       );
@@ -2258,11 +2300,11 @@ export function registerDayClosing(r: Router) {
       const grossSales = Number(sales?.grossSalesMinor ?? sales?.gross_sales_minor ?? 0);
       const discounts = Number(sales?.discountsMinor ?? sales?.discounts_minor ?? 0);
       const returnsTotal = Number(returns?.returnsMinor ?? returns?.returns_minor ?? 0);
-      const netSales = Math.max(0, grossSales - returnsTotal);
+      const netSales = grossSales - returnsTotal;
       const gst = Number(sales?.gstMinor ?? sales?.gst_minor ?? 0);
       const grossCogs = Number(cogsRow?.cogs || 0);
       const retCogs = Number(retCogsRow?.cogs || 0);
-      const netCogs = Math.max(0, grossCogs - retCogs);
+      const netCogs = grossCogs - retCogs;
       const grossProfit = netSales - netCogs;
       const expenses = Number(exp?.expensesMinor ?? exp?.expenses_minor ?? 0);
       const operatingProfit = grossProfit - expenses;
@@ -2430,7 +2472,6 @@ export function registerDayClosing(r: Router) {
         `SELECT COALESCE(SUM(il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000), 0)::bigint AS cogs
          FROM invoice_lines il JOIN invoices i ON i.id = il.invoice_id LEFT JOIN items it ON it.id = il.item_id
          WHERE i.tenant_id = ? AND i.bdate >= ? AND i.bdate <= ? AND (i.kind = 'credit_note' OR i.kind = 'return') AND i.status = 'posted'
-           AND (il.item_condition IS NULL OR il.item_condition = 'resellable')
            ${branchFilter}`,
         [tenantId, start, end, ...branchParams],
       );
@@ -2438,12 +2479,12 @@ export function registerDayClosing(r: Router) {
       const grossSales = Number(sales?.grossSalesMinor ?? sales?.gross_sales_minor ?? 0);
       const discounts = Number(sales?.discountsMinor ?? sales?.discounts_minor ?? 0);
       const returnsTotal = Number(returns?.returnsMinor ?? returns?.returns_minor ?? 0);
-      const netSales = Math.max(0, grossSales - returnsTotal);
+      const netSales = grossSales - returnsTotal;
       const gst = Number(sales?.gstMinor ?? sales?.gst_minor ?? 0);
       const taxable = Number(sales?.taxableMinor ?? sales?.taxable_minor ?? 0);
       const grossCogs = Number(cogsRow?.cogs || 0);
       const retCogs = Number(retCogsRow?.cogs || 0);
-      const netCogs = Math.max(0, grossCogs - retCogs);
+      const netCogs = grossCogs - retCogs;
       const grossProfit = netSales - netCogs;
       const expenses = Number(exp?.expensesMinor ?? exp?.expenses_minor ?? 0);
       const operatingProfit = grossProfit - expenses;
@@ -2524,7 +2565,7 @@ export function registerDayClosing(r: Router) {
       `SELECT
         i.bdate,
         COALESCE(SUM(CASE WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000) ELSE 0 END), 0)::bigint AS sales_cogs,
-        COALESCE(SUM(CASE WHEN (i.kind = 'credit_note' OR i.kind = 'return') AND (il.item_condition IS NULL OR il.item_condition = 'resellable') THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000) ELSE 0 END), 0)::bigint AS return_cogs
+        COALESCE(SUM(CASE WHEN (i.kind = 'credit_note' OR i.kind = 'return') THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000) ELSE 0 END), 0)::bigint AS return_cogs
        FROM invoice_lines il
        JOIN invoices i ON i.id = il.invoice_id
        LEFT JOIN items it ON it.id = il.item_id
@@ -2537,7 +2578,7 @@ export function registerDayClosing(r: Router) {
     for (const c of dailyCogs) {
       const sC = Number(c.salesCogs ?? c.sales_cogs ?? 0);
       const rC = Number(c.returnCogs ?? c.return_cogs ?? 0);
-      cogsByDate.set(c.bdate, Math.max(0, sC - rC));
+      cogsByDate.set(c.bdate, sC - rC);
     }
 
     function buildRangeComp(curr: number, prev: number = 0) {
@@ -2579,9 +2620,9 @@ export function registerDayClosing(r: Router) {
       dailySeries: dailySeries.map((d: any) => {
         const gross = Number(d.grossSales ?? d.gross_sales ?? 0);
         const ret = Number(d.returns ?? 0);
-        const net = Math.max(0, gross - ret);
+        const net = gross - ret;
         const cogs = cogsByDate.get(d.bdate) || 0;
-        const gp = Math.max(0, net - cogs);
+        const gp = net - cogs;
         return {
           date: d.bdate,
           grossSalesMinor: gross,
@@ -2622,7 +2663,7 @@ export function registerDayClosing(r: Router) {
         COALESCE(SUM(CASE WHEN i.kind = 'sale' THEN il.discount_minor ELSE 0 END), 0)::bigint AS discounts_minor,
         COALESCE(SUM(CASE WHEN i.kind = 'credit_note' THEN il.total_minor ELSE 0 END), 0)::bigint AS return_value_minor,
         COALESCE(SUM(CASE WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000) ELSE 0 END), 0)::bigint AS sales_cogs_minor,
-        COALESCE(SUM(CASE WHEN i.kind = 'credit_note' AND (il.item_condition IS NULL OR il.item_condition = 'resellable') THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000) ELSE 0 END), 0)::bigint AS return_cogs_minor
+        COALESCE(SUM(CASE WHEN i.kind = 'credit_note' THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000) ELSE 0 END), 0)::bigint AS return_cogs_minor
        FROM invoice_lines il
        JOIN invoices i ON i.id = il.invoice_id
        LEFT JOIN items it ON it.id = il.item_id
@@ -2639,10 +2680,10 @@ export function registerDayClosing(r: Router) {
       const grossRevenueMinor = Number(r.grossRevenueMinor ?? r.gross_revenue_minor ?? 0);
       const discountsMinor = Number(r.discountsMinor ?? r.discounts_minor ?? 0);
       const returnValueMinor = Number(r.returnValueMinor ?? r.return_value_minor ?? 0);
-      const netRevenueMinor = Math.max(0, grossRevenueMinor - returnValueMinor);
+      const netRevenueMinor = grossRevenueMinor - returnValueMinor;
       const salesCogsMinor = Number(r.salesCogsMinor ?? r.sales_cogs_minor ?? 0);
       const returnCogsMinor = Number(r.returnCogsMinor ?? r.return_cogs_minor ?? 0);
-      const netCogsMinor = Math.max(0, salesCogsMinor - returnCogsMinor);
+      const netCogsMinor = salesCogsMinor - returnCogsMinor;
       const grossProfitMinor = netRevenueMinor - netCogsMinor;
       const marginPct = netRevenueMinor > 0 ? (grossProfitMinor / netRevenueMinor) * 100 : 0;
       const returnRatePct = qtySoldMilli > 0 ? (qtyReturnedMilli / qtySoldMilli) * 100 : 0;
@@ -2713,7 +2754,7 @@ export function registerDayClosing(r: Router) {
   r.get('/api/day-closing/counter-sales', requireUser, async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const scope = await resolveBranchScope(ctx);
-    const branchId = (!scope.isSuperAdminAll && scope.branchId) ? scope.branchId : String(ctx.query.branchId || 'MAIN').trim();
+    const { branchId } = await resolveDayClosingBranch(ctx.db, tenantId, scope, ctx.query.branchId);
     const todayStr = new Date().toISOString().slice(0, 10);
     const date = String(ctx.query.date || ctx.query.bdate || todayStr).trim();
     const startDate = (ctx.query.startDate as string) || date;
@@ -2778,7 +2819,7 @@ export function registerDayClosing(r: Router) {
       `SELECT
         COALESCE(NULLIF(i.counter_id, ''), NULLIF(i.counter, ''), 'UNASSIGNED') AS counter_key,
         COALESCE(SUM(CASE WHEN i.kind = 'sale' THEN il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000 ELSE 0 END), 0)::bigint AS cogs_minor,
-        COALESCE(SUM(CASE WHEN i.kind = 'credit_note' AND (il.item_condition IS NULL OR il.item_condition = 'resellable') THEN il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000 ELSE 0 END), 0)::bigint AS returned_cogs_minor
+        COALESCE(SUM(CASE WHEN i.kind = 'credit_note' THEN il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000 ELSE 0 END), 0)::bigint AS returned_cogs_minor
        FROM invoice_lines il
        JOIN invoices i ON i.id = il.invoice_id
        LEFT JOIN items it ON it.id = il.item_id
@@ -2976,7 +3017,7 @@ export function registerDayClosing(r: Router) {
 
       const gross = Number(ir.gross_sales_minor ?? ir.grossSalesMinor ?? 0);
       const ret = Number(ir.returns_total_minor ?? ir.returnsTotalMinor ?? 0);
-      const net = Math.max(0, gross - ret);
+      const net = gross - ret;
       const invCount = Number(ir.invoices_count ?? ir.invoicesCount ?? 0);
       const retCount = Number(ir.returns_count ?? ir.returnsCount ?? 0);
       const discounts = Number(ir.discounts_total_minor ?? ir.discountsTotalMinor ?? 0);
@@ -2985,7 +3026,7 @@ export function registerDayClosing(r: Router) {
       const creditSales = Number(ir.credit_sales_minor ?? ir.creditSalesMinor ?? 0);
 
       const cogsObj = cogsMap.get(key) || { cogsMinor: 0, returnedCogsMinor: 0 };
-      const netCogs = Math.max(0, cogsObj.cogsMinor - cogsObj.returnedCogsMinor);
+      const netCogs = cogsObj.cogsMinor - cogsObj.returnedCogsMinor;
       const grossProfit = net - netCogs;
       const marginPct = net > 0 ? (grossProfit / net) * 100 : 0;
 
@@ -3001,7 +3042,7 @@ export function registerDayClosing(r: Router) {
         const uId = ccr.cashier_id || ccr.cashierId;
         const cGross = Number(ccr.gross_sales_minor ?? ccr.grossSalesMinor ?? 0);
         const cRet = Number(ccr.returns_total_minor ?? ccr.returnsTotalMinor ?? 0);
-        const cNet = Math.max(0, cGross - cRet);
+        const cNet = cGross - cRet;
         const cPay = counterCashierPaymentMap.get(`${cKey}:::${uId}`) || { cash: 0, upi: 0, card: 0, bank: 0, total: 0 };
 
         cashierMap.set(uId, {
@@ -3073,7 +3114,7 @@ export function registerDayClosing(r: Router) {
             shReturnsCount++;
           }
         }
-        const shNet = Math.max(0, shGross - shReturns);
+        const shNet = shGross - shReturns;
 
         const shColls = { cash: 0, upi: 0, card: 0, bank: 0, total: 0 };
         for (const sp of shPays) {
@@ -3251,7 +3292,7 @@ export function registerDayClosing(r: Router) {
               shReturnsCount++;
             }
           }
-          const shNet = Math.max(0, shGross - shReturns);
+          const shNet = shGross - shReturns;
 
           const shColls = { cash: 0, upi: 0, card: 0, bank: 0, total: 0 };
           for (const sp of shPays) {
@@ -3372,7 +3413,7 @@ export function registerDayClosing(r: Router) {
   r.get('/api/day-closing/cashier-sales', requireUser, async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const scope = await resolveBranchScope(ctx);
-    const branchId = (!scope.isSuperAdminAll && scope.branchId) ? scope.branchId : String(ctx.query.branchId || 'MAIN').trim();
+    const { branchId } = await resolveDayClosingBranch(ctx.db, tenantId, scope, ctx.query.branchId);
     const todayStr = new Date().toISOString().slice(0, 10);
     const date = String(ctx.query.date || ctx.query.bdate || todayStr).trim();
     const startDate = (ctx.query.startDate as string) || date;
@@ -3409,7 +3450,7 @@ export function registerDayClosing(r: Router) {
       `SELECT
         COALESCE(NULLIF(i.created_by, ''), 'UNASSIGNED') AS cashier_key,
         COALESCE(SUM(CASE WHEN i.kind = 'sale' THEN il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000 ELSE 0 END), 0)::bigint AS cogs_minor,
-        COALESCE(SUM(CASE WHEN i.kind = 'credit_note' AND (il.item_condition IS NULL OR il.item_condition = 'resellable') THEN il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000 ELSE 0 END), 0)::bigint AS returned_cogs_minor
+        COALESCE(SUM(CASE WHEN i.kind = 'credit_note' THEN il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0) / 1000 ELSE 0 END), 0)::bigint AS returned_cogs_minor
        FROM invoice_lines il
        JOIN invoices i ON i.id = il.invoice_id
        LEFT JOIN items it ON it.id = il.item_id
@@ -3497,7 +3538,7 @@ export function registerDayClosing(r: Router) {
 
       const gross = Number(ir.gross_sales_minor ?? ir.grossSalesMinor ?? 0);
       const ret = Number(ir.returns_total_minor ?? ir.returnsTotalMinor ?? 0);
-      const net = Math.max(0, gross - ret);
+      const net = gross - ret;
       const invCount = Number(ir.invoices_count ?? ir.invoicesCount ?? 0);
       const retCount = Number(ir.returns_count ?? ir.returnsCount ?? 0);
       const discounts = Number(ir.discounts_total_minor ?? ir.discountsTotalMinor ?? 0);
@@ -3506,7 +3547,7 @@ export function registerDayClosing(r: Router) {
       const creditSales = Number(ir.credit_sales_minor ?? ir.creditSalesMinor ?? 0);
 
       const cogsObj = cogsMap.get(key) || { cogsMinor: 0, returnedCogsMinor: 0 };
-      const netCogs = Math.max(0, cogsObj.cogsMinor - cogsObj.returnedCogsMinor);
+      const netCogs = cogsObj.cogsMinor - cogsObj.returnedCogsMinor;
       const grossProfit = net - netCogs;
       const marginPct = net > 0 ? (grossProfit / net) * 100 : 0;
 
@@ -4281,7 +4322,7 @@ export function registerDayClosing(r: Router) {
     const history = rawHistory.map((h: any) => {
       const grossSales = Number(h.grossSalesMinor ?? h.gross_sales_minor ?? 0);
       const returnsTotal = Number(h.returnsTotalMinor ?? h.returns_total_minor ?? h.sales_returns_minor ?? 0);
-      const netSales = Number(h.netSalesMinor ?? h.net_sales_minor ?? Math.max(0, grossSales - returnsTotal));
+      const netSales = Number(h.netSalesMinor ?? h.net_sales_minor ?? (grossSales - returnsTotal));
       const expectedCash = Number(h.expectedCashMinor ?? h.expected_cash_minor ?? 0);
       const actualCash = Number(h.actualCashMinor ?? h.actual_cash_minor ?? 0);
       const variance = Number(h.varianceMinor ?? h.variance_minor ?? 0);

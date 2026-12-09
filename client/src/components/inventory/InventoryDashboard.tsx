@@ -1273,30 +1273,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
         />
       </div>
 
-      {/* 4. Empty state banner when 0 items */}
-      {totalProducts === 0 && !statsLoading && tableItems.length === 0 && (
-        <div className="inventory-empty-banner">
-          <div className="inventory-empty-icon-box">
-            <PackageIcon size={28} />
-          </div>
-          <h3 className="inventory-empty-title">No products in this branch yet</h3>
-          <p className="inventory-empty-subtitle">
-            Get started by adding items to your product catalogue or importing a CSV template to manage stock and inventory.
-          </p>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', justifyContent: 'center' }}>
-            {onNavigateToCategories && (
-              <button
-                type="button"
-                className="cat-btn-primary"
-                onClick={onNavigateToCategories}
-                style={{ height: '40px', borderRadius: '12px', fontSize: '14px', fontWeight: 600, padding: '0 20px' }}
-              >
-                + Add Products
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+
 
       {/* Navigation Tabs (Sub-Navigation) */}
       <div className="inventory-nav-tabs-bar">
@@ -2107,234 +2084,234 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
                             )}
                           </td>
                           <td style={{ textAlign: 'right' }}>
-                          <span
-                            className={`stock-number-pill ${currentUnits < 0 ? 'negative' : currentUnits === 0 ? 'zero' : ''
-                              }`}
-                          >
-                            {formatStockQuantity(currentUnits, unit)}
-                          </span>
-                        </td>
-                        <td>
-                          {(() => {
-                            const status = determineStockStatus(currentUnits, reorderUnits);
-                            return (
-                              <span
-                                className={`status-pill ${status === 'negative_stock'
-                                  ? 'purple'
-                                  : status === 'out_of_stock'
-                                    ? 'red'
-                                    : status === 'low_stock'
-                                      ? 'amber'
-                                      : 'green'
-                                  }`}
-                              >
-                                {status === 'negative_stock'
-                                  ? 'Negative Stock'
-                                  : status === 'out_of_stock'
-                                    ? 'Out of Stock'
-                                    : status === 'low_stock'
-                                      ? 'Low Stock'
-                                      : 'In Stock'}
-                              </span>
-                            );
-                          })()}
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          {reorderUnits > 0 ? (
                             <span
-                              className="editable-reorder-link"
-                              title="Click to change reorder point"
-                              onClick={() => {
-                                setReorderTargetItem(item);
-                                setShowReorderModal(true);
-                              }}
+                              className={`stock-number-pill ${currentUnits < 0 ? 'negative' : currentUnits === 0 ? 'zero' : ''
+                                }`}
                             >
-                              {formatStockQuantity(reorderUnits, unit)}
-                              <Edit3Icon size={12} style={{ display: 'inline', marginLeft: 4, verticalAlign: 'middle', opacity: 0.7 }} />
+                              {formatStockQuantity(currentUnits, unit)}
                             </span>
-                          ) : (
-                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '2px' }}>
-                              <button
-                                type="button"
-                                className="btn-configure-tag"
+                          </td>
+                          <td>
+                            {(() => {
+                              const status = determineStockStatus(currentUnits, reorderUnits);
+                              return (
+                                <span
+                                  className={`status-pill ${status === 'negative_stock'
+                                    ? 'purple'
+                                    : status === 'out_of_stock'
+                                      ? 'red'
+                                      : status === 'low_stock'
+                                        ? 'amber'
+                                        : 'green'
+                                    }`}
+                                >
+                                  {status === 'negative_stock'
+                                    ? 'Negative Stock'
+                                    : status === 'out_of_stock'
+                                      ? 'Out of Stock'
+                                      : status === 'low_stock'
+                                        ? 'Low Stock'
+                                        : 'In Stock'}
+                                </span>
+                              );
+                            })()}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {reorderUnits > 0 ? (
+                              <span
+                                className="editable-reorder-link"
+                                title="Click to change reorder point"
                                 onClick={() => {
                                   setReorderTargetItem(item);
                                   setShowReorderModal(true);
                                 }}
                               >
-                                + Set Reorder
-                              </button>
-                              <span style={{ fontSize: '0.68rem', color: 'var(--text-dim)' }}>Not Configured</span>
-                            </div>
-                          )}
-                        </td>
+                                {formatStockQuantity(reorderUnits, unit)}
+                                <Edit3Icon size={12} style={{ display: 'inline', marginLeft: 4, verticalAlign: 'middle', opacity: 0.7 }} />
+                              </span>
+                            ) : (
+                              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '2px' }}>
+                                <button
+                                  type="button"
+                                  className="btn-configure-tag"
+                                  onClick={() => {
+                                    setReorderTargetItem(item);
+                                    setShowReorderModal(true);
+                                  }}
+                                >
+                                  + Set Reorder
+                                </button>
+                                <span style={{ fontSize: '0.68rem', color: 'var(--text-dim)' }}>Not Configured</span>
+                              </div>
+                            )}
+                          </td>
 
-                        {isAuthorizedForCost && (
-                          <td style={{ textAlign: 'right', color: '#475569', fontVariantNumeric: 'tabular-nums' }}>
-                            {formatIndianCurrency(item.costMinor / 100)}
-                          </td>
-                        )}
-                        {isAuthorizedForCost && (
-                          <td style={{ textAlign: 'right', fontWeight: 600, color: '#0F172A', fontVariantNumeric: 'tabular-nums' }}>
-                            {formatIndianCurrency((item.stockValueMinor || 0) / 100)}
-                          </td>
-                        )}
-                        <td style={{ minWidth: '160px', width: '190px' }}>
-                          {item.preferredSupplierName ? (
-                            <span
-                              className="supplier-chip"
-                              title={item.preferredSupplierPhone ? `${item.preferredSupplierName} • Phone: ${item.preferredSupplierPhone}` : item.preferredSupplierName}
-                            >
-                              <Building2Icon size={12} style={{ flexShrink: 0, opacity: 0.75 }} />
-                              <span className="supplier-name-text">{item.preferredSupplierName}</span>
-                            </span>
-                          ) : (
-                            <span style={{ color: 'var(--text-dim)', fontSize: '0.8rem', paddingLeft: '0.25rem' }}>--</span>
+                          {isAuthorizedForCost && (
+                            <td style={{ textAlign: 'right', color: '#475569', fontVariantNumeric: 'tabular-nums' }}>
+                              {formatIndianCurrency(item.costMinor / 100)}
+                            </td>
                           )}
-                        </td>
-                        <td style={{ textAlign: 'right' }} className="col-sticky-actions">
-                          <div className="table-actions-cluster">
-                            <button
-                              type="button"
-                              className="btn-action-small"
-                              title="View stock movement history for this item"
-                              onClick={() => handleOpenItemLedger(item)}
-                              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
-                            >
-                              <FileTextIcon size={13} /> Ledger
-                            </button>
-                            {isOwnerOrManager && (
+                          {isAuthorizedForCost && (
+                            <td style={{ textAlign: 'right', fontWeight: 600, color: '#0F172A', fontVariantNumeric: 'tabular-nums' }}>
+                              {formatIndianCurrency((item.stockValueMinor || 0) / 100)}
+                            </td>
+                          )}
+                          <td style={{ minWidth: '160px', width: '190px' }}>
+                            {item.preferredSupplierName ? (
+                              <span
+                                className="supplier-chip"
+                                title={item.preferredSupplierPhone ? `${item.preferredSupplierName} • Phone: ${item.preferredSupplierPhone}` : item.preferredSupplierName}
+                              >
+                                <Building2Icon size={12} style={{ flexShrink: 0, opacity: 0.75 }} />
+                                <span className="supplier-name-text">{item.preferredSupplierName}</span>
+                              </span>
+                            ) : (
+                              <span style={{ color: 'var(--text-dim)', fontSize: '0.8rem', paddingLeft: '0.25rem' }}>--</span>
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'right' }} className="col-sticky-actions">
+                            <div className="table-actions-cluster">
                               <button
                                 type="button"
-                                className="btn-action-small primary"
-                                title="Adjust physical or system stock"
-                                onClick={() => {
-                                  setAdjustmentTargetItem(item);
-                                  setShowAdjustmentModal(true);
-                                }}
+                                className="btn-action-small"
+                                title="View stock movement history for this item"
+                                onClick={() => handleOpenItemLedger(item)}
                                 style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
                               >
-                                <SlidersIcon size={13} /> Adjust
+                                <FileTextIcon size={13} /> Ledger
                               </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                      {expandedProductIds.has(item.id) && itemVariants.length > 0 && (
-                        <tr key={`variants-subtable-${item.id}`} style={{ background: '#f8fafc' }}>
-                          <td colSpan={isAuthorizedForCost ? 10 : 8} style={{ padding: '0.65rem 1rem 0.85rem 2.2rem' }}>
-                            <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.75rem', boxShadow: '0 2px 4px rgba(0,0,0,0.04)' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.4rem' }}>
-                                <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#1e293b', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                                  <span> Variants Matrix for &ldquo;{item.name}&rdquo;</span>
-                                  <span style={{ fontSize: '0.75rem', fontWeight: 500, color: '#64748b' }}>({itemVariants.length} Variants)</span>
-                                </div>
-                                <div style={{ fontSize: '0.75rem', color: '#475569' }}>
-                                  Total Stock: <strong>{currentUnits} {unit}</strong>
-                                </div>
-                              </div>
-                              <div style={{ overflowX: 'auto' }}>
-                                <table style={{ width: '100%', fontSize: '0.78rem', borderCollapse: 'collapse' }}>
-                                  <thead>
-                                    <tr style={{ background: '#f1f5f9', color: '#475569', textAlign: 'left', borderBottom: '1px solid #cbd5e1' }}>
-                                      <th style={{ padding: '0.35rem 0.55rem' }}>Size</th>
-                                      <th style={{ padding: '0.35rem 0.55rem' }}>SKU</th>
-                                      <th style={{ padding: '0.35rem 0.55rem' }}>Barcode</th>
-                                      {isAuthorizedForCost && <th style={{ padding: '0.35rem 0.55rem' }}>Cost Price</th>}
-                                      <th style={{ padding: '0.35rem 0.55rem' }}>Selling Price</th>
-                                      <th style={{ padding: '0.35rem 0.55rem' }}>MRP</th>
-                                      <th style={{ padding: '0.35rem 0.55rem' }}>Stock</th>
-                                      <th style={{ padding: '0.35rem 0.55rem' }}>Status</th>
-                                      <th style={{ padding: '0.35rem 0.55rem', textAlign: 'right' }}>Actions</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {itemVariants.map((v: any, vIdx: number) => {
-                                      const vStockUnits = (v.stockMilli ?? 0) / 1000;
-                                      return (
-                                        <tr key={v.id || vIdx} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                                          <td style={{ padding: '0.35rem 0.55rem', fontWeight: 600 }}>
-                                            <span className="badge badge-slate" style={{ fontSize: '0.72rem' }}>{v.size || 'Free Size'}</span>
-                                          </td>
-                                          <td style={{ padding: '0.35rem 0.55rem', fontFamily: 'monospace', color: '#475569' }}>{v.sku || '—'}</td>
-                                          <td style={{ padding: '0.35rem 0.55rem', fontFamily: 'monospace', color: '#475569' }}>{v.barcode || '—'}</td>
-                                          {isAuthorizedForCost && (
-                                            <td style={{ padding: '0.35rem 0.55rem', fontFamily: 'monospace', fontWeight: 600, color: '#334155' }}>
-                                              {v.costMinor ? formatIndianCurrency(v.costMinor / 100) : (item.costMinor ? formatIndianCurrency(item.costMinor / 100) : '—')}
-                                            </td>
-                                          )}
-                                          <td style={{ padding: '0.35rem 0.55rem', fontWeight: 700, color: '#4338ca' }}>
-                                            {formatIndianCurrency((v.priceMinor ?? item.priceMinor ?? 0) / 100)}
-                                          </td>
-                                          <td style={{ padding: '0.35rem 0.55rem', color: '#64748b' }}>
-                                            {v.mrpMinor ? formatIndianCurrency(v.mrpMinor / 100) : '—'}
-                                          </td>
-                                          <td style={{ padding: '0.35rem 0.55rem' }}>
-                                            <span className={`badge ${vStockUnits > 0 ? 'badge-emerald' : 'badge-amber'}`}>
-                                              {vStockUnits} {unit}
-                                            </span>
-                                          </td>
-                                          <td style={{ padding: '0.35rem 0.55rem' }}>
-                                            <span className={`badge ${v.active !== false && vStockUnits > 0 ? 'badge-emerald' : 'badge-amber'}`}>
-                                              {v.active !== false && vStockUnits > 0 ? 'Active' : 'Inactive'}
-                                            </span>
-                                          </td>
-                                          <td style={{ padding: '0.35rem 0.55rem', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                            <div style={{ display: 'inline-flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center' }}>
-                                              <button
-                                                type="button"
-                                                className="btn-action-ghost"
-                                                title={`View Stock Ledger for Size ${v.size || ''}`}
-                                                onClick={(e) => {
-                                                  e.stopPropagation();
-                                                  handleOpenVariantLedger(item.id, v.id);
-                                                }}
-                                                style={{
-                                                  padding: '3px 8px',
-                                                  fontSize: '0.72rem',
-                                                  borderRadius: '5px',
-                                                  border: '1px solid #cbd5e1',
-                                                  background: '#ffffff',
-                                                  cursor: 'pointer',
-                                                }}
-                                              >
-                                                Ledger
-                                              </button>
-                                              <button
-                                                type="button"
-                                                title={`Adjust Stock for Size ${v.size || ''}`}
-                                                onClick={(e) => {
-                                                  e.stopPropagation();
-                                                  handleOpenVariantAdjustment(item, v.id);
-                                                }}
-                                                style={{
-                                                  padding: '3px 8px',
-                                                  fontSize: '0.72rem',
-                                                  borderRadius: '5px',
-                                                  border: '1px solid #582C4D',
-                                                  background: '#582C4D',
-                                                  color: '#ffffff',
-                                                  fontWeight: 600,
-                                                  cursor: 'pointer',
-                                                }}
-                                              >
-                                                Adjust
-                                              </button>
-                                            </div>
-                                          </td>
-                                        </tr>
-                                      );
-                                    })}
-                                  </tbody>
-                                </table>
-                              </div>
+                              {isOwnerOrManager && (
+                                <button
+                                  type="button"
+                                  className="btn-action-small primary"
+                                  title="Adjust physical or system stock"
+                                  onClick={() => {
+                                    setAdjustmentTargetItem(item);
+                                    setShowAdjustmentModal(true);
+                                  }}
+                                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                                >
+                                  <SlidersIcon size={13} /> Adjust
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
+                        {expandedProductIds.has(item.id) && itemVariants.length > 0 && (
+                          <tr key={`variants-subtable-${item.id}`} style={{ background: '#f8fafc' }}>
+                            <td colSpan={isAuthorizedForCost ? 10 : 8} style={{ padding: '0.65rem 1rem 0.85rem 2.2rem' }}>
+                              <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.75rem', boxShadow: '0 2px 4px rgba(0,0,0,0.04)' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.4rem' }}>
+                                  <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#1e293b', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                    <span> Variants Matrix for &ldquo;{item.name}&rdquo;</span>
+                                    <span style={{ fontSize: '0.75rem', fontWeight: 500, color: '#64748b' }}>({itemVariants.length} Variants)</span>
+                                  </div>
+                                  <div style={{ fontSize: '0.75rem', color: '#475569' }}>
+                                    Total Stock: <strong>{currentUnits} {unit}</strong>
+                                  </div>
+                                </div>
+                                <div style={{ overflowX: 'auto' }}>
+                                  <table style={{ width: '100%', fontSize: '0.78rem', borderCollapse: 'collapse' }}>
+                                    <thead>
+                                      <tr style={{ background: '#f1f5f9', color: '#475569', textAlign: 'left', borderBottom: '1px solid #cbd5e1' }}>
+                                        <th style={{ padding: '0.35rem 0.55rem' }}>Size</th>
+                                        <th style={{ padding: '0.35rem 0.55rem' }}>SKU</th>
+                                        <th style={{ padding: '0.35rem 0.55rem' }}>Barcode</th>
+                                        {isAuthorizedForCost && <th style={{ padding: '0.35rem 0.55rem' }}>Cost Price</th>}
+                                        <th style={{ padding: '0.35rem 0.55rem' }}>Selling Price</th>
+                                        <th style={{ padding: '0.35rem 0.55rem' }}>MRP</th>
+                                        <th style={{ padding: '0.35rem 0.55rem' }}>Stock</th>
+                                        <th style={{ padding: '0.35rem 0.55rem' }}>Status</th>
+                                        <th style={{ padding: '0.35rem 0.55rem', textAlign: 'right' }}>Actions</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {itemVariants.map((v: any, vIdx: number) => {
+                                        const vStockUnits = (v.stockMilli ?? 0) / 1000;
+                                        return (
+                                          <tr key={v.id || vIdx} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                                            <td style={{ padding: '0.35rem 0.55rem', fontWeight: 600 }}>
+                                              <span className="badge badge-slate" style={{ fontSize: '0.72rem' }}>{v.size || 'Free Size'}</span>
+                                            </td>
+                                            <td style={{ padding: '0.35rem 0.55rem', fontFamily: 'monospace', color: '#475569' }}>{v.sku || '—'}</td>
+                                            <td style={{ padding: '0.35rem 0.55rem', fontFamily: 'monospace', color: '#475569' }}>{v.barcode || '—'}</td>
+                                            {isAuthorizedForCost && (
+                                              <td style={{ padding: '0.35rem 0.55rem', fontFamily: 'monospace', fontWeight: 600, color: '#334155' }}>
+                                                {v.costMinor ? formatIndianCurrency(v.costMinor / 100) : (item.costMinor ? formatIndianCurrency(item.costMinor / 100) : '—')}
+                                              </td>
+                                            )}
+                                            <td style={{ padding: '0.35rem 0.55rem', fontWeight: 700, color: '#4338ca' }}>
+                                              {formatIndianCurrency((v.priceMinor ?? item.priceMinor ?? 0) / 100)}
+                                            </td>
+                                            <td style={{ padding: '0.35rem 0.55rem', color: '#64748b' }}>
+                                              {v.mrpMinor ? formatIndianCurrency(v.mrpMinor / 100) : '—'}
+                                            </td>
+                                            <td style={{ padding: '0.35rem 0.55rem' }}>
+                                              <span className={`badge ${vStockUnits > 0 ? 'badge-emerald' : 'badge-amber'}`}>
+                                                {vStockUnits} {unit}
+                                              </span>
+                                            </td>
+                                            <td style={{ padding: '0.35rem 0.55rem' }}>
+                                              <span className={`badge ${v.active !== false && vStockUnits > 0 ? 'badge-emerald' : 'badge-amber'}`}>
+                                                {v.active !== false && vStockUnits > 0 ? 'Active' : 'Inactive'}
+                                              </span>
+                                            </td>
+                                            <td style={{ padding: '0.35rem 0.55rem', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                              <div style={{ display: 'inline-flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center' }}>
+                                                <button
+                                                  type="button"
+                                                  className="btn-action-ghost"
+                                                  title={`View Stock Ledger for Size ${v.size || ''}`}
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    handleOpenVariantLedger(item.id, v.id);
+                                                  }}
+                                                  style={{
+                                                    padding: '3px 8px',
+                                                    fontSize: '0.72rem',
+                                                    borderRadius: '5px',
+                                                    border: '1px solid #cbd5e1',
+                                                    background: '#ffffff',
+                                                    cursor: 'pointer',
+                                                  }}
+                                                >
+                                                  Ledger
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  title={`Adjust Stock for Size ${v.size || ''}`}
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    handleOpenVariantAdjustment(item, v.id);
+                                                  }}
+                                                  style={{
+                                                    padding: '3px 8px',
+                                                    fontSize: '0.72rem',
+                                                    borderRadius: '5px',
+                                                    border: '1px solid #582C4D',
+                                                    background: '#582C4D',
+                                                    color: '#ffffff',
+                                                    fontWeight: 600,
+                                                    cursor: 'pointer',
+                                                  }}
+                                                >
+                                                  Adjust
+                                                </button>
+                                              </div>
+                                            </td>
+                                          </tr>
+                                        );
+                                      })}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
                   {isOverviewRefreshing && (
                     <>
                       {Array.from({ length: 3 }).map((_, rIdx) => (

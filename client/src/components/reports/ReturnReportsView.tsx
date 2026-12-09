@@ -130,11 +130,14 @@ export const ReturnReportsView: React.FC<ReturnReportsViewProps> = ({
     );
   };
 
-  const fmt = (minor: number = 0) =>
-    `₹${((minor || 0) / 100).toLocaleString('en-IN', {
+  const fmt = (minor: number = 0) => {
+    const val = minor || 0;
+    const sign = val < 0 ? '-' : '';
+    return `${sign}₹${(Math.abs(val) / 100).toLocaleString('en-IN', {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })}`;
+  };
 
   const tabs: { key: TabType; label: string; icon: any }[] = [
     { key: 'daily_sales', label: 'Daily Sales', icon: TrendingUpIcon },
@@ -833,6 +836,9 @@ export const ReturnReportsView: React.FC<ReturnReportsViewProps> = ({
                           <th className="num-col">Net Sales</th>
                           <th className="num-col">Net COGS (Cost)</th>
                           <th className="num-col">Gross Profit</th>
+                          <th className="num-col">Original Profit</th>
+                          <th className="num-col">Returns Adj.</th>
+                          <th className="num-col">Adjusted Profit</th>
                           <th className="num-col">Gross Margin %</th>
                         </tr>
                       </thead>
@@ -841,13 +847,19 @@ export const ReturnReportsView: React.FC<ReturnReportsViewProps> = ({
                           const netSales = Number(row.net_sales_minor ?? row.netSalesMinor ?? 0);
                           const cogs = Number(row.net_cogs_minor ?? row.netCogsMinor ?? 0);
                           const profit = Number(row.gross_profit_minor ?? row.grossProfitMinor ?? (netSales - cogs));
+                          const origProfit = Number(row.original_profit_minor ?? row.originalProfitMinor ?? profit);
+                          const linkedRet = Number(row.linked_returns_minor ?? row.linkedReturnsMinor ?? 0);
+                          const adjProfit = Number(row.adjusted_profit_minor ?? row.adjustedProfitMinor ?? profit);
                           const margin = netSales > 0 ? ((profit / netSales) * 100).toFixed(1) : '0.0';
                           return (
                             <tr key={idx}>
                               <td className="col-sticky-report" style={{ fontWeight: 700, color: '#0f172a' }}>{row.bdate || row.date}</td>
-                              <td className="num-col" style={{ color: '#0f172a', fontWeight: 600 }}>{fmt(netSales)}</td>
+                              <td className="num-col" style={{ color: netSales < 0 ? '#e11d48' : '#0f172a', fontWeight: 600 }}>{fmt(netSales)}</td>
                               <td className="num-col" style={{ color: '#e11d48', fontWeight: 600 }}>{fmt(cogs)}</td>
-                              <td className="num-col" style={{ color: '#059669', fontWeight: 800 }}>{fmt(profit)}</td>
+                              <td className="num-col" style={{ color: profit < 0 ? '#e11d48' : '#059669', fontWeight: 800 }}>{fmt(profit)}</td>
+                              <td className="num-col" style={{ color: '#0f172a', fontWeight: 600 }}>{fmt(origProfit)}</td>
+                              <td className="num-col" style={{ color: linkedRet < 0 ? '#e11d48' : '#64748b', fontWeight: 600 }}>{fmt(linkedRet)}</td>
+                              <td className="num-col" style={{ color: adjProfit < 0 ? '#e11d48' : '#059669', fontWeight: 800 }}>{fmt(adjProfit)}</td>
                               <td className="num-col" style={{ color: '#7c3aed', fontWeight: 800 }}>{margin}%</td>
                             </tr>
                           );
@@ -864,6 +876,15 @@ export const ReturnReportsView: React.FC<ReturnReportsViewProps> = ({
                           </td>
                           <td className="num-col" style={{ color: '#059669', fontWeight: 800 }}>
                             {fmt(reportRows.reduce((a, r) => a + Number(r.grossProfitMinor ?? r.gross_profit_minor ?? 0), 0))}
+                          </td>
+                          <td className="num-col" style={{ color: '#0f172a', fontWeight: 700 }}>
+                            {fmt(reportRows.reduce((a, r) => a + Number(r.originalProfitMinor ?? r.original_profit_minor ?? r.grossProfitMinor ?? r.gross_profit_minor ?? 0), 0))}
+                          </td>
+                          <td className="num-col" style={{ color: '#e11d48', fontWeight: 700 }}>
+                            {fmt(reportRows.reduce((a, r) => a + Number(r.linkedReturnsMinor ?? r.linked_returns_minor ?? 0), 0))}
+                          </td>
+                          <td className="num-col" style={{ color: '#059669', fontWeight: 800 }}>
+                            {fmt(reportRows.reduce((a, r) => a + Number(r.adjustedProfitMinor ?? r.adjusted_profit_minor ?? r.grossProfitMinor ?? r.gross_profit_minor ?? 0), 0))}
                           </td>
                           <td className="num-col" style={{ color: '#7c3aed', fontWeight: 800 }}>
                             {(() => {

@@ -198,8 +198,8 @@ export function registerSalesAnalysis(r: Router) {
         SELECT
           COALESCE(SUM(
             CASE 
-              WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(it.cost_minor, 0)) / 1000
-              WHEN i.kind = 'credit_note' THEN -((il.qty_milli * COALESCE(it.cost_minor, 0)) / 1000)
+              WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000
+              WHEN i.kind = 'credit_note' THEN -((il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000)
               ELSE 0
             END
           ), 0)::bigint AS cogs,
@@ -218,19 +218,21 @@ export function registerSalesAnalysis(r: Router) {
 
       const grossSalesMinor = Number(salesRes?.total ?? 0);
       const returnsMinor = Number(returnsRes?.total ?? 0);
-      const netSalesMinor = Math.max(0, grossSalesMinor - returnsMinor);
+      // Net Sales = Gross Sales - Returns (never floor at 0)
+      const netSalesMinor = grossSalesMinor - returnsMinor;
       const billsCount = Number(salesRes?.count ?? 0);
       const returnsCount = Number(returnsRes?.count ?? 0);
 
+      // COGS = COGS of sales - COGS of returns (never floor at 0)
       const cogsMinor = Number(cogsRes?.cogs ?? 0);
       const grossProfitMinor = netSalesMinor - cogsMinor;
       const marginPct = netSalesMinor > 0 ? Number(((grossProfitMinor / netSalesMinor) * 100).toFixed(1)) : 0;
       const avgBillValueMinor = billsCount > 0 ? Math.round(netSalesMinor / billsCount) : 0;
       const returnRatePct = grossSalesMinor > 0 ? Number(((returnsMinor / grossSalesMinor) * 100).toFixed(1)) : 0;
 
-      const cgstMinor = Math.max(0, Number(salesRes?.cgst ?? 0) - Number(returnsRes?.cgst ?? 0));
-      const sgstMinor = Math.max(0, Number(salesRes?.sgst ?? 0) - Number(returnsRes?.sgst ?? 0));
-      const igstMinor = Math.max(0, Number(salesRes?.igst ?? 0) - Number(returnsRes?.igst ?? 0));
+      const cgstMinor = Number(salesRes?.cgst ?? 0) - Number(returnsRes?.cgst ?? 0);
+      const sgstMinor = Number(salesRes?.sgst ?? 0) - Number(returnsRes?.sgst ?? 0);
+      const igstMinor = Number(salesRes?.igst ?? 0) - Number(returnsRes?.igst ?? 0);
       const totalGstMinor = cgstMinor + sgstMinor + igstMinor;
 
       const pDays = dayDiffInclusive(fDate, tDate);
@@ -328,8 +330,8 @@ export function registerSalesAnalysis(r: Router) {
         ${seriesGroupSql} AS period_date,
         COALESCE(SUM(
           CASE
-            WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(it.cost_minor, 0)) / 1000
-            WHEN i.kind = 'credit_note' THEN -((il.qty_milli * COALESCE(it.cost_minor, 0)) / 1000)
+            WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000
+            WHEN i.kind = 'credit_note' THEN -((il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000)
             ELSE 0
           END
         ), 0)::bigint AS net_cogs
@@ -346,6 +348,15 @@ export function registerSalesAnalysis(r: Router) {
         : [tenantId, fromYMD, toYMD, ...filterObj.params],
     );
 
+    const salesSeriesMap = new Map<string, { gross: number; bills: number }>();
+    for (const r of seriesSalesRows) {
+      const p = r.periodDate || r.period_date;
+      salesSeriesMap.set(p, {
+        gross: Number(r.grossTotal ?? r.gross_total ?? 0),
+        bills: Number(r.bills ?? 0),
+      });
+    }
+
     const returnMap = new Map<string, number>();
     for (const r of seriesReturnsRows) {
       const p = r.periodDate || r.period_date;
@@ -358,13 +369,19 @@ export function registerSalesAnalysis(r: Router) {
       cogsMap.set(p, Number(r.netCogs ?? r.net_cogs ?? 0));
     }
 
+    const allSeriesPeriods = new Set<string>([
+      ...salesSeriesMap.keys(),
+      ...returnMap.keys(),
+      ...cogsMap.keys(),
+    ]);
+
     const seriesMap = new Map<string, SalesOverviewPoint>();
-    for (const r of seriesSalesRows) {
-      const p = r.periodDate || r.period_date;
-      const gross = Number(r.grossTotal ?? r.gross_total ?? 0);
-      const bills = Number(r.bills ?? 0);
+    for (const p of Array.from(allSeriesPeriods).sort()) {
+      const saleEntry = salesSeriesMap.get(p) || { gross: 0, bills: 0 };
+      const gross = saleEntry.gross;
+      const bills = saleEntry.bills;
       const retTotal = returnMap.get(p) || 0;
-      const net = Math.max(0, gross - retTotal);
+      const net = gross - retTotal;
       const netCogs = cogsMap.get(p) || 0;
       const profit = net - netCogs;
       const avg = bills > 0 ? Math.round(net / bills) : 0;
@@ -735,10 +752,12 @@ export function registerSalesAnalysis(r: Router) {
     const daywiseCogsRows = await ctx.db.query<any>(
       `SELECT
         i.bdate,
+        COALESCE(SUM(CASE WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000 ELSE 0 END), 0)::bigint AS sales_cogs,
+        COALESCE(SUM(CASE WHEN i.kind = 'credit_note' THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000 ELSE 0 END), 0)::bigint AS return_cogs,
         COALESCE(SUM(
           CASE 
-            WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(it.cost_minor, 0)) / 1000
-            WHEN i.kind = 'credit_note' THEN -((il.qty_milli * COALESCE(it.cost_minor, 0)) / 1000)
+            WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000
+            WHEN i.kind = 'credit_note' THEN -((il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000)
             ELSE 0 
           END
         ), 0)::bigint AS cogs
@@ -755,9 +774,55 @@ export function registerSalesAnalysis(r: Router) {
         : [tenantId, fromYMD, toYMD, ...filterObj.params],
     );
 
-    const daywiseCogsMap = new Map<string, number>();
+    const daywiseCogsMap = new Map<string, { salesCogs: number; returnCogs: number; netCogs: number }>();
     for (const r of daywiseCogsRows) {
-      daywiseCogsMap.set(r.bdate, Number(r.cogs ?? 0));
+      daywiseCogsMap.set(r.bdate, {
+        salesCogs: Number(r.salesCogs ?? r.sales_cogs ?? 0),
+        returnCogs: Number(r.returnCogs ?? r.return_cogs ?? 0),
+        netCogs: Number(r.cogs ?? 0),
+      });
+    }
+
+    // Cross-date linked returns: returns processed later against an original bill from orig.bdate
+    const crossDateReturnFilter = filterObj.sql ? filterObj.sql.replace(/\bi\./g, 'cn.') : '';
+    const crossDateLinkedRows = await ctx.db.query<any>(
+      `WITH cn_cogs AS (
+        SELECT
+          cn.id AS cn_id,
+          cn.bdate AS return_date,
+          orig.bdate AS orig_date,
+          cn.total_minor AS cn_total_minor,
+          COALESCE(SUM((il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000), 0)::bigint AS cn_cogs_minor
+        FROM invoices cn
+        JOIN invoices orig ON orig.id = cn.linked_invoice_id AND orig.tenant_id = cn.tenant_id
+        LEFT JOIN invoice_lines il ON il.invoice_id = cn.id
+        LEFT JOIN items it ON it.id = il.item_id AND it.tenant_id = il.tenant_id
+        WHERE cn.tenant_id = ?
+          AND cn.kind = 'credit_note'
+          AND cn.status = 'posted'
+          AND cn.bdate >= ? AND cn.bdate <= ?
+          AND orig.bdate IS NOT NULL
+          AND orig.bdate != cn.bdate
+          ${crossDateReturnFilter}
+        GROUP BY cn.id, cn.bdate, orig.bdate, cn.total_minor
+      )
+      SELECT
+        orig_date,
+        return_date,
+        COALESCE(SUM(-(cn_total_minor - cn_cogs_minor)), 0)::bigint AS profit_reversal_minor
+      FROM cn_cogs
+      GROUP BY orig_date, return_date`,
+      [tenantId, fromYMD, toYMD, ...filterObj.params],
+    );
+
+    const linkedOutByOrigDate = new Map<string, number>();
+    const linkedInByReturnDate = new Map<string, number>();
+    for (const r of crossDateLinkedRows) {
+      const oDate = r.origDate ?? r.orig_date;
+      const rDate = r.returnDate ?? r.return_date;
+      const delta = Number(r.profitReversalMinor ?? r.profit_reversal_minor ?? 0);
+      if (oDate) linkedOutByOrigDate.set(oDate, (linkedOutByOrigDate.get(oDate) || 0) + delta);
+      if (rDate) linkedInByReturnDate.set(rDate, (linkedInByReturnDate.get(rDate) || 0) + delta);
     }
 
     // Also fetch previous week sales for each date in this range to calculate change vs same weekday
@@ -784,12 +849,22 @@ export function registerSalesAnalysis(r: Router) {
       const bdate = r.bdate;
       const gross = Number(r.grossSales ?? r.gross_sales ?? 0);
       const ret = Number(r.returns ?? 0);
-      const net = Math.max(0, gross - ret);
+      // Net Sales = Gross Sales - Returns (never floor at 0)
+      const net = gross - ret;
       const bills = Number(r.bills ?? 0);
       const discount = Number(r.discount ?? 0);
       const gst = Number(r.gst ?? 0);
-      const cogs = daywiseCogsMap.get(bdate) || 0;
+      const cogsEntry = daywiseCogsMap.get(bdate) || { salesCogs: 0, returnCogs: 0, netCogs: 0 };
+      const cogs = cogsEntry.netCogs;
       const profit = net - cogs;
+      const newSaleProfitMinor = gross - cogsEntry.salesCogs;
+      const returnDateReversalMinor = -(ret - cogsEntry.returnCogs);
+      const crossDateReversalOut = linkedOutByOrigDate.get(bdate) || 0; // negative (subsequent returns against bills sold on bdate)
+      const crossDateReversalOnDate = linkedInByReturnDate.get(bdate) || 0; // negative (returns processed on bdate for earlier bills)
+      // Adjusted view removes cross-date return reversals from the return date and attributes them back to the original sale date
+      const originalProfitMinor = profit - crossDateReversalOnDate;
+      const linkedReturnsMinor = crossDateReversalOut;
+      const adjustedProfitMinor = originalProfitMinor + linkedReturnsMinor;
       const marginPct = net > 0 ? Number(((profit / net) * 100).toFixed(1)) : 0;
 
       const dateObj = new Date(bdate + 'T12:00:00Z');
@@ -816,7 +891,13 @@ export function registerSalesAnalysis(r: Router) {
         netSalesMinor: net,
         discountMinor: discount,
         gstMinor: gst,
+        cogsMinor: cogs,
         grossProfitMinor: profit,
+        newSaleProfitMinor,
+        returnDateReversalMinor,
+        originalProfitMinor,
+        linkedReturnsMinor,
+        adjustedProfitMinor,
         marginPct,
         prevWeekSameDayChangePct,
       };
@@ -1167,21 +1248,27 @@ export function registerSalesAnalysis(r: Router) {
     const grossSalesMinor = Number(salesAgg?.total || 0);
     const returnsMinor = Number(returnsAgg?.total || 0);
     const returnsCount = Number(returnsAgg?.count || 0);
-    const netSalesMinor = Math.max(0, grossSalesMinor - returnsMinor);
+    const netSalesMinor = grossSalesMinor - returnsMinor;
     const avgBillValueMinor = billsCount > 0 ? Math.round(netSalesMinor / billsCount) : 0;
     const totalGstMinor = Number(salesAgg?.cgst || 0) + Number(salesAgg?.sgst || 0) + Number(salesAgg?.igst || 0);
 
-    // COGS and Gross Profit
+    // COGS and Gross Profit (Sales COGS - Returned COGS, unfloored)
     const cogsRes = await ctx.db.one<any>(
-      `SELECT COALESCE(SUM((il.qty_milli * it.cost_minor)::numeric / 1000), 0)::bigint AS cogs
+      `SELECT COALESCE(SUM(
+         CASE
+           WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000
+           WHEN i.kind = 'credit_note' THEN -((il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000)
+           ELSE 0
+         END
+       ), 0)::bigint AS cogs
        FROM invoice_lines il
        JOIN invoices i ON i.id = il.invoice_id AND i.tenant_id = il.tenant_id
-       JOIN items it ON it.id = il.item_id AND it.tenant_id = il.tenant_id
-       WHERE i.tenant_id = ? AND i.bdate = ? AND i.status = 'posted' AND i.kind = 'sale' ${branchFilterSql}`,
+       LEFT JOIN items it ON it.id = il.item_id AND it.tenant_id = il.tenant_id
+       WHERE i.tenant_id = ? AND i.bdate = ? AND i.status = 'posted' AND i.kind IN ('sale', 'credit_note') ${branchFilterSql}`,
       [tenantId, reportDateYMD, ...branchParams]
     );
     const cogsMinor = Number(cogsRes?.cogs || 0);
-    const grossProfitMinor = Math.max(0, netSalesMinor - cogsMinor);
+    const grossProfitMinor = netSalesMinor - cogsMinor;
     const marginPct = netSalesMinor > 0 ? Number(((grossProfitMinor / netSalesMinor) * 100).toFixed(1)) : 0;
 
     // Pending Orders count (cancelled/held)
