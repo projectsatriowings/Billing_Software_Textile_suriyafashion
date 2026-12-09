@@ -710,7 +710,12 @@ export const RecentBillsBentoView: React.FC<RecentBillsBentoViewProps> = ({
 
                       <div className="invoices-m-pmt-col">
                         <div className="invoices-pmt-wrap">
-                          {inv.payments && inv.payments.length > 0 ? (
+                          {inv.isExchange && (inv.paidMinor || 0) === 0 ? (
+                            <span className="invoices-pmt-pill other">
+                              <WalletIcon size={11} />
+                              <span>EXCHANGE</span>
+                            </span>
+                          ) : inv.payments && inv.payments.length > 0 ? (
                             inv.payments.map((p: any, pidx: number) => {
                               const method = (p.method || 'cash').toLowerCase();
                               const isCash = method === 'cash';
@@ -730,7 +735,7 @@ export const RecentBillsBentoView: React.FC<RecentBillsBentoViewProps> = ({
                                   ) : (
                                     <WalletIcon size={11} />
                                   )}
-                                  <span>{p.method}</span>
+                                  <span>{String(p.method || 'CASH').toUpperCase()}</span>
                                 </span>
                               );
                             })
@@ -885,7 +890,12 @@ export const RecentBillsBentoView: React.FC<RecentBillsBentoViewProps> = ({
                       {/* Payment Method */}
                       <td>
                         <div className="invoices-pmt-wrap">
-                          {inv.payments && inv.payments.length > 0 ? (
+                          {inv.isExchange && (inv.paidMinor || 0) === 0 ? (
+                            <span className="invoices-pmt-pill other">
+                              <WalletIcon size={11} />
+                              <span>EXCHANGE</span>
+                            </span>
+                          ) : inv.payments && inv.payments.length > 0 ? (
                             inv.payments.map((p: any, pidx: number) => {
                               const method = (p.method || 'cash').toLowerCase();
                               const isCash = method === 'cash';
@@ -905,7 +915,7 @@ export const RecentBillsBentoView: React.FC<RecentBillsBentoViewProps> = ({
                                   ) : (
                                     <WalletIcon size={11} />
                                   )}
-                                  <span>{p.method}</span>
+                                  <span>{String(p.method || 'CASH').toUpperCase()}</span>
                                 </span>
                               );
                             })

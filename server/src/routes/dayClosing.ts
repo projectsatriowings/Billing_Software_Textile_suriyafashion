@@ -985,7 +985,7 @@ export function registerDayClosing(r: Router) {
         COUNT(*)::int AS invoices_count,
         COALESCE(SUM(total_minor), 0)::bigint AS gross_sales_minor,
         COALESCE(SUM(taxable_minor), 0)::bigint AS taxable_minor,
-        COALESCE(SUM(discount_minor), 0)::bigint AS discounts_total_minor,
+        COALESCE(SUM(COALESCE(i.discount_minor, 0) + COALESCE((SELECT SUM(il.discount_minor) FROM invoice_lines il WHERE il.invoice_id = i.id), 0)), 0)::bigint AS discounts_total_minor,
         COALESCE(SUM(cgst_minor + sgst_minor + igst_minor), 0)::bigint AS gst_collected_minor,
         COUNT(DISTINCT NULLIF(customer_phone, ''))::int AS unique_customers_count
        FROM invoices i
