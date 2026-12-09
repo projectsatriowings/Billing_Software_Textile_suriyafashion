@@ -1020,8 +1020,27 @@ export function registerInvoices(r: Router) {
 
         // Deduct inventory at the sale's branch location (verifying item exists to prevent foreign key errors)
         if (item.itemId) {
-          const itemExists = await q.one('SELECT id FROM items WHERE id = ? AND tenant_id = ? LIMIT 1', [item.itemId, tenantId]);
+          const itemExists = await q.one<{ id: string; track_stock?: boolean; trackStock?: boolean }>(
+            'SELECT id, track_stock FROM items WHERE id = ? AND tenant_id = ? LIMIT 1',
+            [item.itemId, tenantId],
+          );
           if (itemExists) {
+            const tracksStock = Boolean(itemExists.trackStock ?? itemExists.track_stock ?? true);
+            if (tracksStock && item.qtyMilli > 0) {
+              const stockRow = await q.one<{ stock_milli?: number; stockMilli?: number }>(
+                `SELECT COALESCE(SUM(qty_milli), 0)::bigint AS stock_milli
+                 FROM stock_moves
+                 WHERE item_id = ? AND tenant_id = ? AND (branch_id = ? OR branch_id IS NULL)`,
+                [item.itemId, tenantId, invoiceBranchId],
+              );
+              const availMilli = Number(stockRow?.stockMilli ?? stockRow?.stock_milli ?? 0);
+              if (availMilli < item.qtyMilli) {
+                throw Object.assign(
+                  new Error(`Insufficient stock for ${item.name}: available ${availMilli / 1000}, requested ${item.qtyMilli / 1000}`),
+                  { status: 400 },
+                );
+              }
+            }
             await q.exec(
               `INSERT INTO stock_moves (id, tenant_id, branch_id, item_id, location, qty_milli, kind, ref_type, ref_id, user_id, bdate, notes, variant_id)
                VALUES (?, ?, ?, ?, ?, ?, 'sale', 'invoice', ?, ?, ?, ?, ?)`,

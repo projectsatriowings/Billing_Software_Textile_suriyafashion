@@ -700,7 +700,7 @@ async function smartClosingAuditCore(db: Queryable, params: SmartAuditParams): P
        ${shiftClause} ${cashierClause} ${counterClause}
        AND NOT EXISTS (
          SELECT 1 FROM stock_moves sm
-         WHERE sm.tenant_id = i.tenant_id AND sm.ref_id = i.id AND sm.item_id = il.item_id AND sm.kind = 'sale'
+         WHERE sm.tenant_id = i.tenant_id AND sm.ref_id = i.id AND sm.item_id = il.item_id AND sm.qty_milli < 0
        )
      LIMIT 10`,
     [tenantId, branchId, bdate, ...shiftParams, ...cashierParams, ...counterParams],
@@ -1450,10 +1450,10 @@ export function registerDayClosing(r: Router) {
 
       // G. Pre-Closing Alerts & Reminders
       duplicateAlerts: duplicateInvoices.map((d: any) => ({
-        invoice1: d.number_1 || d.invoice_id_1,
-        invoice2: d.number_2 || d.invoice_id_2,
-        amountMinor: Number(d.total_minor || 0),
-        customerPhone: d.customer_phone,
+        invoice1: d.number1 ?? d.number_1 ?? d.invoiceId1 ?? d.invoice_id_1,
+        invoice2: d.number2 ?? d.number_2 ?? d.invoiceId2 ?? d.invoice_id_2,
+        amountMinor: Number(d.totalMinor ?? d.total_minor ?? 0),
+        customerPhone: d.customerPhone ?? d.customer_phone,
       })),
       closingReminder: {
         hasUnclosedPrevDay,

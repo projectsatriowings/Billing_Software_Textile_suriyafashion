@@ -948,9 +948,9 @@ export function registerExchanges(r: Router) {
         </tr>
       ` : ''}
       ${refundable > 0 ? `
-        <tr class="grand-row" style="color: #2563eb;">
-          <td><strong>Refunded to Customer:</strong></td>
-          <td class="text-right"><strong>${fmtMoney(refundable)}</strong></td>
+        <tr class="grand-row" style="color: #dc2626;">
+          <td><strong>Refund Paid to Customer:</strong></td>
+          <td class="text-right"><strong>-${fmtMoney(refundable)}</strong></td>
         </tr>
         <tr>
           <td><small>Refund Method:</small></td>
