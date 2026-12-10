@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Configurable, India-first billing platform: React + Node.js + Neon Postgres",
+  "description": "Billing Software",
   "engines": {
     "node": ">=22.5"
   },
@@ -62,9 +62,9 @@
     "wait-on": "^9.5.1"
   },
   "build": {
-    "appId": "com.a2z.billing",
-    "productName": "A2Z",
-    "copyright": "Copyright © 2026 A2Z",
+    "appId": "com.atriowing.billing",
+    "productName": "Atriowing Billing Software",
+    "copyright": "Copyright © 2026 Atriowing",
     "directories": {
       "output": "release"
     },
@@ -87,7 +87,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "A2Z"
+      "shortcutName": "Atriowing Billing Software"
     }
   }
 }
