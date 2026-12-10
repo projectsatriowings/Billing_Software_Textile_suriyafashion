@@ -386,64 +386,6 @@ ipcMain.handle('get-printers', async () => {
 
 ipcMain.handle('print-receipt', async (event, options = {}) => {
   if (!mainWindow) return { success: false, error: 'No active window' };
-
-  if (options.url) {
-    return new Promise((resolve) => {
-      let targetUrl = String(options.url);
-      if (targetUrl.startsWith('/')) {
-        try {
-          const baseUrl = new URL(mainWindow.webContents.getURL());
-          targetUrl = `${baseUrl.origin}${targetUrl}`;
-        } catch {}
-      }
-
-      const printWin = new BrowserWindow({
-        show: false,
-        width: 420,
-        height: 900,
-        webPreferences: {
-          contextIsolation: true,
-          nodeIntegration: false,
-        },
-      });
-
-      const cleanup = () => {
-        try {
-          if (!printWin.isDestroyed()) printWin.close();
-        } catch {}
-      };
-
-      printWin.webContents.once('did-finish-load', () => {
-        setTimeout(() => {
-          if (printWin.isDestroyed()) return resolve({ success: false, error: 'Print window closed' });
-          printWin.webContents.print(
-            {
-              silent: options.silent !== false,
-              printBackground: false,
-              deviceName: options.deviceName || '',
-              margins: { marginType: 'none' },
-            },
-            (success, failureReason) => {
-              cleanup();
-              if (!success) {
-                resolve({ success: false, error: failureReason });
-              } else {
-                resolve({ success: true });
-              }
-            }
-          );
-        }, 200);
-      });
-
-      printWin.webContents.once('did-fail-load', (_e, _code, desc) => {
-        cleanup();
-        resolve({ success: false, error: desc || 'Failed to load receipt' });
-      });
-
-      printWin.loadURL(targetUrl);
-    });
-  }
-
   return new Promise((resolve) => {
     mainWindow.webContents.print(
       {

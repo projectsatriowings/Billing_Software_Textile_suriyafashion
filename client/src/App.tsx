@@ -7027,32 +7027,6 @@ export function App() {
         setSuccessShareNote('');
         setSuccessPhoneError('');
         setShowWalkinWhatsapp(false);
-
-        // Automatically print thermal receipt while keeping the Bill Created modal visible
-        if (res.invoiceId) {
-          const paperParam = (shop as any)?.paperFormat === 'thermal58' ? 'thermal58' : 'thermal80';
-          const electronApi = (window as any).electronAPI;
-          if (electronApi?.printReceipt) {
-            electronApi
-              .printReceipt({ url: `/api/invoices/${res.invoiceId}/print?paper=${paperParam}`, silent: true })
-              .catch(() => {});
-          } else {
-            try {
-              const iframe = document.createElement('iframe');
-              iframe.style.position = 'fixed';
-              iframe.style.right = '0';
-              iframe.style.bottom = '0';
-              iframe.style.width = '0';
-              iframe.style.height = '0';
-              iframe.style.border = '0';
-              iframe.src = `/api/invoices/${res.invoiceId}/print?paper=${paperParam}&autoprint=true`;
-              document.body.appendChild(iframe);
-              setTimeout(() => {
-                try { iframe.remove(); } catch {}
-              }, 60000);
-            } catch {}
-          }
-        }
       }
     } catch (err: any) {
       console.error('Checkout error:', err);
