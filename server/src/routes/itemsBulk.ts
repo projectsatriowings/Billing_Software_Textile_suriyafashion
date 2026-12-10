@@ -339,8 +339,12 @@ export function registerItemsBulk(r: Router) {
       }
     }
 
-    const categoryIds = [...new Set(validRows.map((r) => r.categoryId).filter(Boolean))] as string[];
-    const categoryNames = [...new Set(validRows.map((r) => r.category).filter(Boolean))] as string[];
+    const categoryIds = [
+      ...new Set(validRows.flatMap((r) => [r.categoryId, r.subcategoryId]).filter(Boolean)),
+    ] as string[];
+    const categoryNames = [
+      ...new Set(validRows.flatMap((r) => [r.category, r.subcategory]).filter(Boolean)),
+    ] as string[];
 
     // ── Step 2: Parallel Pre-Flight Queries ─────────────────────────────────
     const scope = await resolveBranchScope(ctx);
@@ -367,14 +371,14 @@ export function registerItemsBulk(r: Router) {
         : Promise.resolve(null),
       ctx.db.one<{ locations: unknown }>('SELECT locations FROM tenants WHERE id = ?', [tenantId]),
       categoryIds.length > 0
-        ? ctx.db.query<{ id: string; name: string; active: boolean }>(
-            `SELECT id, name, active FROM categories WHERE tenant_id = ? AND id IN (${categoryIds.map(() => '?').join(', ')})`,
+        ? ctx.db.query<{ id: string; name: string; active: boolean; parent_id: string | null }>(
+            `SELECT id, name, active, parent_id FROM categories WHERE tenant_id = ? AND id IN (${categoryIds.map(() => '?').join(', ')})`,
             [tenantId, ...categoryIds],
           )
         : Promise.resolve([]),
       categoryNames.length > 0
-        ? ctx.db.query<{ id: string; name: string; active: boolean }>(
-            `SELECT id, name, active FROM categories WHERE tenant_id = ? AND lower(name) IN (${categoryNames.map(() => '?').join(', ')})`,
+        ? ctx.db.query<{ id: string; name: string; active: boolean; parent_id: string | null }>(
+            `SELECT id, name, active, parent_id FROM categories WHERE tenant_id = ? AND lower(name) IN (${categoryNames.map(() => '?').join(', ')})`,
             [tenantId, ...categoryNames.map((c) => c.toLowerCase())],
           )
         : Promise.resolve([]),
@@ -413,8 +417,9 @@ export function registerItemsBulk(r: Router) {
       }
     }
 
-    const catById = new Map<string, { id: string; name: string; active: boolean }>();
-    const catByName = new Map<string, { id: string; name: string; active: boolean }>();
+    type CatRow = { id: string; name: string; active: boolean; parent_id: string | null };
+    const catById = new Map<string, CatRow>();
+    const catByName = new Map<string, CatRow>();
     for (const c of catsByIdRows) {
       catById.set(c.id, c);
       catByName.set(c.name.toLowerCase(), c);
@@ -424,19 +429,69 @@ export function registerItemsBulk(r: Router) {
       catByName.set(c.name.toLowerCase(), c);
     }
 
+    const missingParentIds = [
+      ...new Set(
+        [...catById.values()]
+          .map((c) => c.parent_id)
+          .filter((pid): pid is string => Boolean(pid && !catById.has(pid))),
+      ),
+    ];
+    if (missingParentIds.length > 0) {
+      const parentRows = await ctx.db.query<CatRow>(
+        `SELECT id, name, active, parent_id FROM categories WHERE tenant_id = ? AND id IN (${missingParentIds.map(() => '?').join(', ')})`,
+        [tenantId, ...missingParentIds],
+      );
+      for (const p of parentRows) {
+        catById.set(p.id, p);
+        catByName.set(p.name.toLowerCase(), p);
+      }
+    }
+
     const rowsReady: ValidatedRow[] = [];
     for (const row of validRows) {
+      const subResolved =
+        (row.subcategoryId ? catById.get(row.subcategoryId) : undefined) ||
+        (row.subcategory ? catByName.get(row.subcategory.toLowerCase()) : undefined);
+      if (subResolved && subResolved.active) {
+        row.subcategoryId = subResolved.id;
+        row.subcategory = subResolved.name;
+      }
+
       if (row.categoryId) {
         const resolved = catById.get(row.categoryId);
         if (resolved && resolved.active) {
-          row.categoryId = resolved.id;
-          row.category = resolved.name;
+          if (resolved.parent_id) {
+            const parent = catById.get(resolved.parent_id);
+            row.subcategoryId = row.subcategoryId || resolved.id;
+            row.subcategory = row.subcategory || resolved.name;
+            if (parent && parent.active) {
+              row.categoryId = parent.id;
+              row.category = parent.name;
+            } else {
+              row.categoryId = resolved.parent_id;
+            }
+          } else {
+            row.categoryId = resolved.id;
+            row.category = resolved.name;
+          }
         }
       } else if (row.category) {
         const resolved = catByName.get(row.category.toLowerCase());
         if (resolved && resolved.active) {
-          row.categoryId = resolved.id;
-          row.category = resolved.name;
+          if (resolved.parent_id) {
+            const parent = catById.get(resolved.parent_id);
+            row.subcategoryId = row.subcategoryId || resolved.id;
+            row.subcategory = row.subcategory || resolved.name;
+            if (parent && parent.active) {
+              row.categoryId = parent.id;
+              row.category = parent.name;
+            } else {
+              row.categoryId = resolved.parent_id;
+            }
+          } else {
+            row.categoryId = resolved.id;
+            row.category = resolved.name;
+          }
         } else {
           const catName = row.category.trim();
           const newCatId = newId('cat');
@@ -445,14 +500,14 @@ export function registerItemsBulk(r: Router) {
               'INSERT INTO categories (id, tenant_id, branch_id, name, active) VALUES (?, ?, ?, ?, true)',
               [newCatId, tenantId, branchId, catName],
             );
-            const createdCat = { id: newCatId, name: catName, active: true };
+            const createdCat: CatRow = { id: newCatId, name: catName, active: true, parent_id: null };
             catById.set(newCatId, createdCat);
             catByName.set(catName.toLowerCase(), createdCat);
             row.categoryId = newCatId;
             row.category = catName;
           } catch {
-            const existingCat = await ctx.db.one<{ id: string; name: string; active: boolean }>(
-              'SELECT id, name, active FROM categories WHERE tenant_id = ? AND lower(name) = lower(?) LIMIT 1',
+            const existingCat = await ctx.db.one<CatRow>(
+              'SELECT id, name, active, parent_id FROM categories WHERE tenant_id = ? AND lower(name) = lower(?) LIMIT 1',
               [tenantId, catName],
             );
             if (existingCat) {
@@ -462,6 +517,14 @@ export function registerItemsBulk(r: Router) {
               catByName.set(catName.toLowerCase(), existingCat);
             }
           }
+        }
+      } else if (subResolved && subResolved.active && subResolved.parent_id) {
+        const parent = catById.get(subResolved.parent_id);
+        if (parent && parent.active) {
+          row.categoryId = parent.id;
+          row.category = parent.name;
+        } else {
+          row.categoryId = subResolved.parent_id;
         }
       }
       rowsReady.push(row);

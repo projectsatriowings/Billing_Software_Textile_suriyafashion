@@ -7949,9 +7949,48 @@ export function App() {
     setItemFormBarcode(item.barcode || '');
     setItemFormHsn(item.hsn || '');
     setItemFormUnit(item.unit || 'pcs');
-    setItemFormCategoryId(item.categoryId || '');
-    setItemFormCategory(item.category || item.categoryName || '');
-    setItemFormSubcategoryId(item.subcategoryId || '');
+    let resolvedCatId = item.categoryId || '';
+    let resolvedCatName = item.category || item.categoryName || '';
+    let resolvedSubcatId = item.subcategoryId || '';
+
+    const byCatId = resolvedCatId ? categoriesList.find((c) => c.id === resolvedCatId) : undefined;
+    const bySubcatId = resolvedSubcatId ? categoriesList.find((c) => c.id === resolvedSubcatId) : undefined;
+
+    if (bySubcatId) {
+      resolvedSubcatId = bySubcatId.id;
+      const parentCat = bySubcatId.parentId ? categoriesList.find((c) => c.id === bySubcatId.parentId) : byCatId;
+      if (parentCat) {
+        resolvedCatId = parentCat.id;
+        resolvedCatName = parentCat.name;
+      }
+    } else if (byCatId) {
+      if (byCatId.parentId) {
+        resolvedSubcatId = byCatId.id;
+        const parentCat = categoriesList.find((c) => c.id === byCatId.parentId);
+        resolvedCatId = parentCat ? parentCat.id : byCatId.parentId;
+        resolvedCatName = parentCat ? parentCat.name : (byCatId.parentName || resolvedCatName);
+      } else {
+        resolvedCatId = byCatId.id;
+        resolvedCatName = byCatId.name;
+      }
+    } else if (!resolvedCatId && resolvedCatName) {
+      const byName = categoriesList.find((c) => c.name.toLowerCase() === resolvedCatName.trim().toLowerCase());
+      if (byName) {
+        if (byName.parentId) {
+          resolvedSubcatId = resolvedSubcatId || byName.id;
+          const parentCat = categoriesList.find((c) => c.id === byName.parentId);
+          resolvedCatId = parentCat ? parentCat.id : byName.parentId;
+          resolvedCatName = parentCat ? parentCat.name : (byName.parentName || resolvedCatName);
+        } else {
+          resolvedCatId = byName.id;
+          resolvedCatName = byName.name;
+        }
+      }
+    }
+
+    setItemFormCategoryId(resolvedCatId);
+    setItemFormCategory(resolvedCatName);
+    setItemFormSubcategoryId(resolvedSubcatId);
     setItemFormProductType((item.productType as 'Retail' | 'Wholesale') || 'Retail');
     const isVar = (item.itemType as any) === 'variant';
     setItemFormItemType(isVar ? 'variant' : 'simple');
