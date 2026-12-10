@@ -22,6 +22,7 @@ import {
   bulkImportItems,
   fetchItemByBarcode,
   getActiveBranchScope,
+  suggestHsnForProduct,
   type BulkImportRow,
   type BulkImportResult,
   type Category,
@@ -68,6 +69,34 @@ function normalizeCatKey(s: string): string {
  * ("Men's Wear → Shirts", "Men's Wear > Shirts", "Men's Wear / Shirts"). With duplicate
  * subcategory names, the parent in the label decides which one is meant.
  */
+function splitCategoryAndSubcategory<
+  T extends { id: string; name: string; parentId?: string | null; parentName?: string | null },
+>(cat: T | null | undefined, allCats: T[]): {
+  categoryId: string;
+  category: string;
+  subcategoryId: string;
+  subcategory: string;
+} {
+  if (!cat) {
+    return { categoryId: '', category: '', subcategoryId: '', subcategory: '' };
+  }
+  if (cat.parentId) {
+    const parent = allCats.find((c) => c.id === cat.parentId);
+    return {
+      categoryId: parent?.id || cat.parentId,
+      category: parent?.name || cat.parentName || '',
+      subcategoryId: cat.id,
+      subcategory: cat.name,
+    };
+  }
+  return {
+    categoryId: cat.id,
+    category: cat.name,
+    subcategoryId: '',
+    subcategory: '',
+  };
+}
+
 function findCategoryByLabel<T extends { id: string; name: string; parentName?: string | null }>(
   cats: T[],
   label: string | null | undefined
@@ -148,22 +177,47 @@ function categoryOptionLabel(c: { name: string; parentName?: string | null }): s
 
 /** Automatically derives standard textile/retail HSN code from product title and category when not in Excel */
 function autoDeriveHsnFromName(name: string, category?: string): string {
-  const q = `${name} ${category || ''}`.toLowerCase();
+  const n = (name || '').toLowerCase();
+  const c = (category || '').toLowerCase();
+  const q = `${n} ${c}`.trim();
+
+  // 1. Specific product-name & garment keywords first
+  if (q.includes('inskirt') || q.includes('in-skirt') || q.includes('in skirt') || q.includes('petticoat') || q.includes('nighty') || q.includes('nightdress') || q.includes('nightwear') || q.includes('pajama')) return '6208';
   if (q.includes('shirt') && !q.includes('t-shirt') && !q.includes('tshirt')) return '6205';
   if (q.includes('t-shirt') || q.includes('tshirt') || q.includes('vest') || q.includes('baniyan') || q.includes('tee')) return '6109';
-  if (q.includes('kurti') || q.includes('kurta') || q.includes('frock') || q.includes('dress') || q.includes('gown')) return '6204';
-  if (q.includes('pant') || q.includes('jeans') || q.includes('trouser') || q.includes('shorts') || q.includes('denim')) return '6203';
+  if (q.includes('blouse')) return '6206';
+  if (q.includes('kurti') || q.includes('kurta') || q.includes('frock') || q.includes('dress') || q.includes('gown') || q.includes('lehenga') || q.includes('ghagra')) return '6204';
+  if (q.includes('pant') || q.includes('jeans') || q.includes('trouser') || q.includes('shorts') || q.includes('denim') || q.includes('track') || q.includes('jogger')) return '6203';
   if (q.includes('saree') || q.includes('sari')) return '5208';
-  if (q.includes('chudidhar') || q.includes('churidar') || q.includes('salwar') || q.includes('legging')) return '6204';
-  if (q.includes('nighty') || q.includes('nightdress') || q.includes('pajama')) return '6208';
-  if (q.includes('innerwear') || q.includes('brief') || q.includes('underwear')) return '6107';
+  if (q.includes('chudidhar') || q.includes('churidar') || q.includes('salwar') || q.includes('legging') || q.includes('palazzo')) return '6204';
+  if (q.includes('innerwear') || q.includes('brief') || q.includes('underwear') || q.includes('trunk') || q.includes('boxer')) return '6107';
   if (q.includes('bra') || q.includes('brassiere')) return '6212';
-  if (q.includes('towel') || q.includes('bedsheet') || q.includes('curtain') || q.includes('blanket')) return '6302';
-  if (q.includes('dhoti') || q.includes('veshti') || q.includes('lungi')) return '5208';
+  if (q.includes('dupatta') || q.includes('shawl') || q.includes('stole') || q.includes('scarf')) return '6214';
+  if (q.includes('sweater') || q.includes('cardigan') || q.includes('hoodie') || q.includes('sweatshirt') || q.includes('pullover')) return '6110';
+  if (q.includes('jacket') || q.includes('blazer') || q.includes('coat') || q.includes('sherwani')) return '6201';
+  if (q.includes('socks') || q.includes('stocking')) return '6115';
+  if (q.includes('handkerchief') || q.includes('kerchief')) return '6213';
+  if (q.includes('towel') || q.includes('bedsheet') || q.includes('curtain') || q.includes('blanket') || q.includes('pillow') || q.includes('cushion')) return '6302';
+  if (q.includes('dhoti') || q.includes('veshti') || q.includes('lungi') || q.includes('mundu')) return '5208';
   if (q.includes('slipper') || q.includes('chappal') || q.includes('sandals') || q.includes('shoe') || q.includes('footwear')) return '6402';
+  if (q.includes('bag') || q.includes('handbag') || q.includes('purse') || q.includes('wallet')) return '4202';
+  if (q.includes('belt')) return '4203';
+  if (q.includes('cap') || q.includes('hat')) return '6505';
   if (q.includes('hair') || q.includes('dye') || q.includes('shampoo')) return '3305';
   if (q.includes('container') || q.includes('plastic') || q.includes('storage')) return '3924';
   if (q.includes('biscuit') || q.includes('cookie') || q.includes('rusk')) return '1905';
+
+  // 2. Category-based fallback when product name alone didn't match
+  if (c.includes('women') || c.includes('ladies') || c.includes('ethnic') || c.includes('salwar')) return '6204';
+  if (c.includes('men') || c.includes('gents') || c.includes('formal')) return '6205';
+  if (c.includes('kid') || c.includes('child') || c.includes('baby') || c.includes('infant')) return '6209';
+  if (c.includes('inner') || c.includes('lingerie') || c.includes('night')) return '6208';
+  if (c.includes('saree') || c.includes('fabric') || c.includes('silk') || c.includes('cotton')) return '5208';
+  if (c.includes('casual') || c.includes('knit') || c.includes('top')) return '6109';
+  if (c.includes('bottom') || c.includes('denim') || c.includes('trouser')) return '6203';
+  if (c.includes('home') || c.includes('furnishing') || c.includes('linen')) return '6302';
+  if (c.includes('footwear') || c.includes('shoe')) return '6402';
+  if (c.includes('accessor')) return '6217';
   return '';
 }
 
@@ -526,6 +580,7 @@ export interface GridRow {
   supplierName?: string;
   supplierId?: string;
   hsn: string;
+  isHsnManuallyEdited?: boolean;
   gstRate: string; // e.g. "5%", "12%"
   taxInclusive: boolean;
   openingStock: string;
@@ -961,10 +1016,12 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
               // 2. If user manually selected a category, preserve it (by id) if still active
               if (r.isCategoryManuallyEdited && (r.categoryId || r.category)) {
                 const stillActive =
+                  (r.subcategoryId ? freshActiveCats.find((c) => c.id === r.subcategoryId) : undefined) ||
                   (r.categoryId ? freshActiveCats.find((c) => c.id === r.categoryId) : undefined) ||
-                  (!r.categoryId ? findCategoryByLabel(freshActiveCats, r.category) : undefined);
+                  (!r.categoryId ? findCategoryByLabel(freshActiveCats, r.subcategory || r.category) : undefined);
                 if (stillActive) {
-                  return { ...r, categoryId: stillActive.id, category: stillActive.name };
+                  const split = splitCategoryAndSubcategory(stillActive, freshActiveCats);
+                  return { ...r, ...split };
                 }
               }
 
@@ -973,7 +1030,11 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
                 if (r.name) {
                   const sug = suggestCategory(r.name, freshActiveCats);
                   if (sug) {
-                    return { ...r, categoryId: sug.id, category: sug.name };
+                    const split = splitCategoryAndSubcategory(sug, freshActiveCats);
+                    const derivedHsn = !r.isHsnManuallyEdited && !(r.hsn || '').trim()
+                      ? (autoDeriveHsnFromName(r.name, sug.name) || autoDeriveHsnFromName(r.name, split.category))
+                      : r.hsn;
+                    return { ...r, ...split, hsn: derivedHsn };
                   }
                 }
               }
@@ -1364,11 +1425,8 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
   // Eligible to import = new products + new variants + restocks (without blocking errors)
   const eligibleRows = useMemo(() => validatedRows.filter((r) => r.status === 'NEW_PRODUCT' || r.status === 'NEW_VARIANT' || r.status === 'RESTOCK'), [validatedRows]);
 
-  // Show HSN column only when at least one row carries an HSN code
-  const showHsnColumn = useMemo(
-    () => validatedRows.some((r) => Boolean((r.hsn || '').trim())),
-    [validatedRows]
-  );
+  // Always show HSN column in all conditions (new products, new variants, mixed, restocks)
+  const showHsnColumn = true;
 
   // Filtered rows for the table view
   const visibleRows = useMemo(() => {
@@ -1607,23 +1665,35 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
         return null;
       };
 
+      let subcategory = rawSubcategory || '';
+      let subcategoryId = '';
+
       if (matchResult.classification === 'RESTOCK' && matchResult.matchedItem) {
         matchedItem = matchResult.matchedItem;
         const excelCat = resolveExcelCategory();
         if (excelCat) {
-          category = excelCat.name;
-          categoryId = excelCat.id;
+          const split = splitCategoryAndSubcategory(excelCat as Category, activeCategories);
+          category = split.category;
+          categoryId = split.categoryId;
+          subcategory = split.subcategory || subcategory;
+          subcategoryId = split.subcategoryId;
         } else {
           category = (matchedItem.category || rawSubcategory || rawCategory || '').trim();
           const foundActive = findCategoryByLabel(activeCategories, category);
           if (foundActive) {
-            category = foundActive.name;
-            categoryId = foundActive.id;
+            const split = splitCategoryAndSubcategory(foundActive, activeCategories);
+            category = split.category;
+            categoryId = split.categoryId;
+            subcategory = split.subcategory || subcategory;
+            subcategoryId = split.subcategoryId;
           } else {
             const suggested = suggestCategory(rawSubcategory || rawCategory || name, activeCategories);
             if (suggested) {
-              category = suggested.name;
-              categoryId = suggested.id;
+              const split = splitCategoryAndSubcategory(suggested, activeCategories);
+              category = split.category;
+              categoryId = split.categoryId;
+              subcategory = split.subcategory || subcategory;
+              subcategoryId = split.subcategoryId;
             } else {
               categoryId = '';
             }
@@ -1706,15 +1776,21 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
         finalSku = generateUniqueSku(name, existingSkusSet, seenImportSkus);
         const excelCat = resolveExcelCategory();
         if (excelCat) {
-          category = excelCat.name;
-          categoryId = excelCat.id;
+          const split = splitCategoryAndSubcategory(excelCat as Category, activeCategories);
+          category = split.category;
+          categoryId = split.categoryId;
+          subcategory = split.subcategory || subcategory;
+          subcategoryId = split.subcategoryId;
         } else if (rawSubcategory || rawCategory) {
           const suggested =
             suggestCategory(rawSubcategory || rawCategory, activeCategories) ||
             suggestCategory(name, activeCategories);
           if (suggested) {
-            category = suggested.name;
-            categoryId = suggested.id;
+            const split = splitCategoryAndSubcategory(suggested, activeCategories);
+            category = split.category;
+            categoryId = split.categoryId;
+            subcategory = split.subcategory || subcategory;
+            subcategoryId = split.subcategoryId;
           } else {
             category = rawSubcategory || rawCategory;
           }
@@ -1722,8 +1798,11 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
           // Automatically suggest category
           const suggested = suggestCategory(name, activeCategories);
           if (suggested) {
-            category = suggested.name;
-            categoryId = suggested.id;
+            const split = splitCategoryAndSubcategory(suggested, activeCategories);
+            category = split.category;
+            categoryId = split.categoryId;
+            subcategory = split.subcategory || subcategory;
+            subcategoryId = split.subcategoryId;
           }
         }
         if (barcodeRaw) {
@@ -1765,7 +1844,8 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
         category,
         categoryId,
         isCategoryManuallyEdited: false,
-        subcategory: rawSubcategory || '',
+        subcategory,
+        subcategoryId,
         productType: rawProductType || 'Retail',
         size: rawSize ? rawSize.trim() : 'Free Size',
         colour: rawColour ? rawColour.trim() : 'No Colour',
@@ -1906,8 +1986,10 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
         natureConfidence: natureInfo.confidence,
         isNatureManuallyEdited: false,
         imageUrl: '',
-        category: cat ? cat.name : '',
-        categoryId: cat ? cat.id : '',
+        category: splitCategoryAndSubcategory(cat, activeCategories).category,
+        categoryId: splitCategoryAndSubcategory(cat, activeCategories).categoryId,
+        subcategory: splitCategoryAndSubcategory(cat, activeCategories).subcategory,
+        subcategoryId: splitCategoryAndSubcategory(cat, activeCategories).subcategoryId,
         isCategoryManuallyEdited: false,
         unit: 'kg',
         sellingPrice: '100',
@@ -1946,6 +2028,13 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
         }
         if (field === 'sku') {
           updated.isSkuManuallyEdited = true;
+        }
+        if (field === 'hsn') {
+          updated.isHsnManuallyEdited = Boolean(String(val || '').trim());
+        }
+        if (field === 'name' && !r.isHsnManuallyEdited) {
+          const derived = autoDeriveHsnFromName(String(val || ''), updated.category);
+          if (derived) updated.hsn = derived;
         }
         if (field === 'barcode') {
           const strVal = String(val || '').trim();
@@ -2070,8 +2159,15 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
             }
             if (matchResult.matchedItem.category) {
               const fCat = findCategoryByLabel(activeCategories, matchResult.matchedItem.category);
-              updated.category = fCat ? fCat.name : matchResult.matchedItem.category;
-              if (fCat) updated.categoryId = fCat.id;
+              if (fCat) {
+                const split = splitCategoryAndSubcategory(fCat, activeCategories);
+                updated.category = split.category;
+                updated.categoryId = split.categoryId;
+                updated.subcategory = split.subcategory;
+                updated.subcategoryId = split.subcategoryId;
+              } else {
+                updated.category = matchResult.matchedItem.category;
+              }
             }
           } else {
             if (!r.isSkuManuallyEdited) {
@@ -2080,8 +2176,11 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
             if (!r.isCategoryManuallyEdited || !r.categoryId) {
               const cat = suggestCategory(val, activeCategories);
               if (cat) {
-                updated.categoryId = cat.id;
-                updated.category = cat.name;
+                const split = splitCategoryAndSubcategory(cat, activeCategories);
+                updated.categoryId = split.categoryId;
+                updated.category = split.category;
+                updated.subcategoryId = split.subcategoryId;
+                updated.subcategory = split.subcategory;
               }
             }
           }
@@ -2092,21 +2191,54 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
   };
 
   const updateRowCategory = (id: number, catIdOrName: string) => {
+    let asyncSuggestArgs: { rowId: number; name: string; category: string } | null = null;
     setRawRows((prev) =>
       prev.map((r) => {
         if (r._id !== id) return r;
         const trimmed = (catIdOrName || '').trim();
         const found = activeCategories.find(
           (c) => c.id === trimmed || c.name.toLowerCase() === trimmed.toLowerCase()
-        );
+        ) || findCategoryByLabel(activeCategories, trimmed);
+        const split = splitCategoryAndSubcategory(found, activeCategories);
+        const hsnHintCategory = found ? found.name : split.category;
+        let nextHsn = r.hsn;
+        if (!r.isHsnManuallyEdited) {
+          const derived =
+            autoDeriveHsnFromName(r.name, hsnHintCategory) ||
+            (split.category && split.category !== hsnHintCategory ? autoDeriveHsnFromName(r.name, split.category) : '');
+          if (derived) {
+            nextHsn = derived;
+          } else if (hsnHintCategory || r.name) {
+            asyncSuggestArgs = { rowId: r._id, name: r.name, category: hsnHintCategory };
+          }
+        }
         return {
           ...r,
-          categoryId: found ? found.id : '',
-          category: found ? found.name : '',
+          categoryId: split.categoryId,
+          category: split.category,
+          subcategoryId: split.subcategoryId,
+          subcategory: split.subcategory,
           isCategoryManuallyEdited: Boolean(found),
+          hsn: nextHsn,
         };
       })
     );
+    if (asyncSuggestArgs) {
+      const { rowId, name, category } = asyncSuggestArgs;
+      suggestHsnForProduct(name, category)
+        .then((res) => {
+          const topCode = res?.suggestions?.[0]?.code;
+          if (!topCode) return;
+          setRawRows((prev) =>
+            prev.map((r) =>
+              r._id === rowId && !r.isHsnManuallyEdited && !(r.hsn || '').trim()
+                ? { ...r, hsn: topCode }
+                : r
+            )
+          );
+        })
+        .catch(() => {});
+    }
   };
 
   const linkToCandidate = (rowId: number, candidate: MatchCandidate) => {
@@ -2190,8 +2322,9 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
           barcodeType: bType,
           isBarcodeAutoGenerated: isAuto,
           additionalBarcodes: [],
-          categoryId: cat ? cat.id : r.categoryId,
-          category: cat ? cat.name : r.category,
+          ...(cat
+            ? splitCategoryAndSubcategory(cat, activeCategories)
+            : { categoryId: r.categoryId, category: r.category, subcategoryId: r.subcategoryId, subcategory: r.subcategory }),
         };
       });
     });
@@ -2612,17 +2745,41 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
 
         let finalCatId = r.categoryId ? r.categoryId.trim() : null;
         let finalCatName = r.category ? r.category.trim() : null;
+        let finalSubcatId = r.subcategoryId ? r.subcategoryId.trim() : null;
+        let finalSubcatName = r.subcategory ? r.subcategory.trim() : null;
 
-        if (finalCatId) {
+        const matchedSub =
+          (finalSubcatId ? activeCategories.find((c) => c.id === finalSubcatId) : undefined) ||
+          (finalSubcatName
+            ? findCategoryByLabel(
+                activeCategories,
+                finalCatName ? `${finalCatName} → ${finalSubcatName}` : finalSubcatName
+              )
+            : undefined);
+
+        if (matchedSub) {
+          const split = splitCategoryAndSubcategory(matchedSub, activeCategories);
+          finalCatId = split.categoryId || finalCatId;
+          finalCatName = split.category || finalCatName;
+          finalSubcatId = split.subcategoryId || matchedSub.id;
+          finalSubcatName = split.subcategory || matchedSub.name;
+        } else if (finalCatId) {
           const matched = activeCategories.find((c) => c.id === finalCatId);
           if (matched) {
-            finalCatName = matched.name;
+            const split = splitCategoryAndSubcategory(matched, activeCategories);
+            finalCatId = split.categoryId;
+            finalCatName = split.category;
+            finalSubcatId = split.subcategoryId || finalSubcatId;
+            finalSubcatName = split.subcategory || finalSubcatName;
           }
         } else if (finalCatName) {
-          const matched = activeCategories.find((c) => c.name.toLowerCase() === finalCatName!.toLowerCase());
+          const matched = findCategoryByLabel(activeCategories, finalCatName);
           if (matched) {
-            finalCatId = matched.id;
-            finalCatName = matched.name;
+            const split = splitCategoryAndSubcategory(matched, activeCategories);
+            finalCatId = split.categoryId;
+            finalCatName = split.category;
+            finalSubcatId = split.subcategoryId || finalSubcatId;
+            finalSubcatName = split.subcategory || finalSubcatName;
           }
         }
 
@@ -2653,8 +2810,8 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
           unit: r.unit.trim() || 'pcs',
           categoryId: finalCatId,
           category: finalCatName,
-          subcategoryId: r.subcategoryId?.trim() || null,
-          subcategory: r.subcategory?.trim() || null,
+          subcategoryId: finalSubcatId,
+          subcategory: finalSubcatName,
           productType: r.productType || 'Retail',
           size: r.size?.trim() || 'Free Size',
           colour: null,
@@ -4849,8 +5006,9 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
                                   <select
                                     id={`bulk-row-category-${row._id}`}
                                     value={
+                                      row.subcategoryId ||
                                       row.categoryId ||
-                                      activeCategories.find((c) => c.name.toLowerCase() === (row.category || '').trim().toLowerCase())?.id ||
+                                      findCategoryByLabel(activeCategories, row.subcategory || row.category)?.id ||
                                       ''
                                     }
                                     onChange={(e) => updateRowCategory(row._id, e.target.value)}
