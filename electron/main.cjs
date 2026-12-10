@@ -419,7 +419,7 @@ ipcMain.handle('print-receipt', async (event, options = {}) => {
           printWin.webContents.print(
             {
               silent: options.silent !== false,
-              printBackground: true,
+              printBackground: false,
               deviceName: options.deviceName || '',
               margins: { marginType: 'none' },
             },
