@@ -1580,6 +1580,25 @@ export function registerItems(r: Router) {
               COALESCE(?, b.name) AS branch_name,
               COALESCE(?, b.code) AS branch_code,
               COALESCE((
+                SELECT json_agg(json_build_object(
+                  'id', v.id,
+                  'size', v.size,
+                  'colour', v.colour,
+                  'pattern', v.pattern,
+                  'sku', v.sku,
+                  'barcode', v.barcode,
+                  'costMinor', v.cost_minor,
+                  'priceMinor', v.price_minor,
+                  'mrpMinor', v.mrp_minor,
+                  'offerPercentage', v.offer_percentage,
+                  'stockMilli', v.stock_milli,
+                  'active', v.active
+                ) ORDER BY v.size ASC, v.colour ASC)
+                FROM variants v
+                WHERE v.tenant_id = i.tenant_id AND v.product_id = i.id
+              ), '[]'::json) AS variants,
+              (SELECT COUNT(*)::int FROM variants v WHERE v.tenant_id = i.tenant_id AND v.product_id = i.id) AS variants_count,
+              COALESCE((
                 SELECT SUM(sm.qty_milli)
                 FROM stock_moves sm
                 WHERE sm.item_id = i.id
