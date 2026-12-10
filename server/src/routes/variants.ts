@@ -2,6 +2,7 @@ import { requirePerm } from '../auth.ts';
 import { bad, conflict, notFound, V, type Router } from '../http.ts';
 import { newId } from '../security.ts';
 import { audit } from '../audit.ts';
+import { syncItemStockStatus } from '../services/stockStatus.ts';
 
 export function formatVariant(r: any) {
   return {
@@ -158,6 +159,7 @@ export function registerVariants(r: Router) {
     );
 
     const updated = await ctx.db.one('SELECT * FROM variants WHERE id = ?', [variantId]);
+    await syncItemStockStatus(ctx.db, tenantId, [cur.product_id ?? cur.productId]);
     return { variant: formatVariant(updated) };
   });
 

@@ -44,11 +44,6 @@ function formatItem(r: any) {
   const currentStockMilli = Number(r.currentStockMilli ?? r.current_stock_milli ?? 0);
   const trackStock = Boolean(r.trackStock ?? r.track_stock ?? true);
   const rawActive = Boolean(r.active);
-  // If stock tracking is enabled and stock reaches 0 (or <= 0), product is automatically inactive
-  const active = (!trackStock || currentStockMilli > 0) ? rawActive : false;
-  const deactivationReason = r.deactivationReason ?? r.deactivation_reason ?? (
-    (!active && trackStock && currentStockMilli <= 0) ? 'out_of_stock' : null
-  );
 
   const rawVariants = Array.isArray(r.variants) ? r.variants : (typeof r.variants === 'string' ? JSON.parse(r.variants) : (r.variants ?? []));
   const variants = Array.isArray(rawVariants) ? rawVariants.map((v: any) => ({
@@ -69,6 +64,13 @@ function formatItem(r: any) {
   const totalStockMilli = variants.length > 0
     ? variants.reduce((sum: number, v: any) => sum + v.stockMilli, 0)
     : currentStockMilli;
+  const effectiveStockMilli = variants.length > 0 ? Math.max(totalStockMilli, currentStockMilli) : currentStockMilli;
+
+  // If stock tracking is enabled and stock reaches 0 (or <= 0), product is automatically inactive
+  const active = (!trackStock || effectiveStockMilli > 0) ? rawActive : false;
+  const deactivationReason = r.deactivationReason ?? r.deactivation_reason ?? (
+    (!active && trackStock && effectiveStockMilli <= 0) ? 'out_of_stock' : null
+  );
 
   const allBarcodesList: Array<{ barcode?: string; branchId?: string; branch_id?: string; barcodeType?: string; barcode_type?: string }> =
     (typeof (r.allBarcodes ?? r.all_barcodes) === 'string'
@@ -1458,7 +1460,16 @@ export function registerItems(r: Router) {
             [item.id, tenantId, ...branchFilterParams],
           );
           const stockMilli = Number(itemStockRow?.stockMilli ?? itemStockRow?.stock_milli ?? 0);
-          if (stockMilli <= 0) {
+          const variantStockRow = await ctx.db.one<{ cnt?: string | number; total?: string | number }>(
+            `SELECT COUNT(*)::int AS cnt, COALESCE(SUM(stock_milli), 0)::bigint AS total
+             FROM variants
+             WHERE product_id = ? AND tenant_id = ? AND active = TRUE`,
+            [item.id, tenantId],
+          );
+          const hasActiveVariants = Number(variantStockRow?.cnt ?? 0) > 0;
+          const variantStockMilli = Number(variantStockRow?.total ?? 0);
+          const effectiveStockMilli = hasActiveVariants ? Math.max(stockMilli, variantStockMilli) : stockMilli;
+          if (effectiveStockMilli <= 0) {
             throw bad('Cannot activate product with 0 stock. Please restock the product first.', 'VALIDATION', { field: 'active' });
           }
         }

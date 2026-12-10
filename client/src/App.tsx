@@ -8103,11 +8103,12 @@ export function App() {
     }
     if (togglingItemId === item.id) return;
 
-    const prevActive = item.active !== false && !(item.trackStock !== false && (item.currentStockMilli ?? 0) <= 0);
+    const effectiveStockMilli = item.totalStockMilli ?? item.currentStockMilli ?? 0;
+    const prevActive = item.active !== false && !(item.trackStock !== false && effectiveStockMilli <= 0);
     const newActive = !prevActive;
 
     // Prevent manually activating a product that has zero stock
-    if (newActive && item.trackStock !== false && (item.currentStockMilli ?? 0) <= 0) {
+    if (newActive && item.trackStock !== false && effectiveStockMilli <= 0) {
       playAlertTone();
       showToast(`Cannot activate "${item.name}" with 0 stock. Please restock the product first.`, 'warning');
       return;
@@ -15213,20 +15214,20 @@ export function App() {
                             </button>
                             <ToggleSwitch
                               id={`mobile-toggle-item-active-${i.id}`}
-                              checked={i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0)}
+                              checked={i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0)}
                               onChange={() => handleToggleItemActive(i)}
-                              disabled={!can(user?.role as any, 'items.write') || togglingItemId === i.id || (i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0 && i.active === false)}
+                              disabled={!can(user?.role as any, 'items.write') || togglingItemId === i.id || (i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0 && i.active === false)}
                               loading={togglingItemId === i.id}
                               title={
                                 !can(user?.role as any, 'items.write')
                                   ? "You don't have permission to change product status"
-                                  : (i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0)
+                                  : (i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0)
                                     ? 'Out of stock (Inactive) · Restock to activate'
                                     : i.active !== false
                                       ? 'Active · click to deactivate'
                                       : 'Inactive · click to activate'
                               }
-                              ariaLabel={i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0) ? 'Active' : 'Inactive'}
+                              ariaLabel={i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0) ? 'Active' : 'Inactive'}
                             />
                           </div>
                           <button
@@ -15395,7 +15396,7 @@ export function App() {
                                   {i.purchaseDate ? new Date(i.purchaseDate).toLocaleDateString('en-IN') : '—'}
                                 </td>
                                 <td className="col-nowrap">
-                                  {i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0) ? (
+                                  {i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0) ? (
                                     <span className="badge badge-emerald" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>Active</span>
                                   ) : (
                                     <span className="badge badge-amber" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>Inactive</span>
@@ -15445,20 +15446,20 @@ export function App() {
                                     </button>
                                     <ToggleSwitch
                                       id={`toggle-item-active-${i.id}`}
-                                      checked={i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0)}
+                                      checked={i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0)}
                                       onChange={() => handleToggleItemActive(i)}
-                                      disabled={!can(user?.role as any, 'items.write') || togglingItemId === i.id || (i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0 && i.active === false)}
+                                      disabled={!can(user?.role as any, 'items.write') || togglingItemId === i.id || (i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0 && i.active === false)}
                                       loading={togglingItemId === i.id}
                                       title={
                                         !can(user?.role as any, 'items.write')
                                           ? "You don't have permission to change product status"
-                                          : (i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0)
+                                          : (i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0)
                                             ? 'Out of stock (Inactive) · Restock to activate'
                                             : i.active !== false
                                               ? 'Active · click to deactivate'
                                               : 'Inactive · click to activate'
                                       }
-                                      ariaLabel={i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0) ? 'Active' : 'Inactive'}
+                                      ariaLabel={i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0) ? 'Active' : 'Inactive'}
                                     />
                                     <button
                                       className="btn btn-secondary btn-icon-delete"
