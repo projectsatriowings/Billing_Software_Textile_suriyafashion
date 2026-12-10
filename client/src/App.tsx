@@ -165,10 +165,14 @@ import { fileToOptimizedDataUrl, resolveDriveImageUrl, isGoogleDriveUrl, handleP
 import { BulkImportModal } from './components/BulkImportModal';
 import { SupplierInvoiceConverterModal } from './components/supplierInvoice/SupplierInvoiceConverterModal';
 import { WholesaleBillingView } from './components/wholesale/WholesaleBillingView';
+import { WholesaleInvoicesView } from './components/wholesale/WholesaleInvoicesView';
+import { WholesaleSalesAnalysisView } from './components/wholesale/WholesaleSalesAnalysisView';
 import {
   Warehouse,
   LayoutDashboard,
   ShoppingCart,
+  BookOpen,
+  TrendingUp,
   Clock,
   Package,
   Tag,
@@ -329,10 +333,16 @@ export const HIDE_BUSINESS_BAR_ROUTES = [
   '/user-management',
   '/gst-import-export',
   '/gst-filing-history',
+  '/wholesale',
+  '/wholesale-invoices',
+  '/wholesale-analysis',
 ];
 
 export const HIDE_BUSINESS_BAR_TABS = new Set([
   'shifts',
+  'wholesale',
+  'wholesale-invoices',
+  'wholesale-analysis',
   'items',
   'categories',
   'inventory',
@@ -382,12 +392,16 @@ export const PAGE_TITLES: Record<string, string> = {
   '/receivables': 'Accounts & Finance',
   '/reports': 'Accounts & Finance',
   '/wholesale': 'Wholesale Billing & B2B Tax Invoices',
+  '/wholesale-invoices': 'Wholesale Invoices',
+  '/wholesale-analysis': 'Wholesale Sales Analysis',
   '/settings': 'Business Configuration & Settings',
 };
 
 export const TAB_PAGE_TITLES: Record<string, string> = {
   'settings': 'Business Configuration & Settings',
   'wholesale': 'Wholesale Billing & B2B Tax Invoices',
+  'wholesale-invoices': 'Wholesale Invoices',
+  'wholesale-analysis': 'Wholesale Sales Analysis',
   'shifts': 'Cashier Shifts & Day-End Closing',
   'inventory': 'Inventory Hub',
   'items': 'Product Catalogue',
@@ -760,6 +774,8 @@ export function App() {
     | 'dashboard'
     | 'pos'
     | 'wholesale'
+    | 'wholesale-invoices'
+    | 'wholesale-analysis'
     | 'shifts'
     | 'items'
     | 'categories'
@@ -855,6 +871,25 @@ export function App() {
   }, [user?.role, activeTabRaw]);
 
   // Collapsible sidebar accordion sections
+  const isWholesaleTabActive = [
+    'wholesale',
+    'wholesale-invoices',
+    'wholesale-analysis',
+  ].includes(activeTab);
+
+  const [isWholesaleOpen, setIsWholesaleOpen] = useState<boolean>(() => isWholesaleTabActive);
+  const prevWholesaleTabActiveRef = useRef(isWholesaleTabActive);
+  useEffect(() => {
+    if (isWholesaleTabActive && !prevWholesaleTabActiveRef.current) {
+      setIsWholesaleOpen(true);
+    }
+    prevWholesaleTabActiveRef.current = isWholesaleTabActive;
+  }, [isWholesaleTabActive]);
+
+  const handleWholesaleClick = () => {
+    setIsWholesaleOpen((prev) => !prev);
+  };
+
   const isAccountsTabActive = [
     'invoices',
     'purchases',
@@ -2993,7 +3028,9 @@ export function App() {
     dashboard: 'dashboard',
     pos: 'pos',
     shifts: 'shifts',
-    wholesale: 'wholesale',
+    wholesale: 'wholesale.billing',
+    'wholesale-invoices': 'wholesale.invoices',
+    'wholesale-analysis': 'wholesale.analysis',
     notifications: 'notifications',
     items: 'items',
     categories: 'categories',
@@ -3237,7 +3274,15 @@ export function App() {
       } catch (err: any) {
         const status = err?.status || err?.statusCode;
         const msg = String(err?.message || '').toLowerCase();
-        if (status === 401 || status === 403 || msg.includes('unauthorized') || msg.includes('invalid token') || msg.includes('jwt expired')) {
+        if (
+          status === 401 ||
+          status === 403 ||
+          !getToken() ||
+          msg.includes('unauthorized') ||
+          msg.includes('please sign in again') ||
+          msg.includes('invalid token') ||
+          msg.includes('jwt expired')
+        ) {
           clearToken();
           persistAuthUserShop(null, null);
           setUser(null);
@@ -3257,7 +3302,18 @@ export function App() {
         setLoading(false);
       }
     };
+    const handleAuthRequired = () => {
+      clearToken();
+      persistAuthUserShop(null, null);
+      setUser(null);
+      setShop(null);
+      setView('login');
+    };
+    window.addEventListener('auth_required', handleAuthRequired);
     initAuth();
+    return () => {
+      window.removeEventListener('auth_required', handleAuthRequired);
+    };
   }, []);
 
   const initSettingsForm = (s: Shop) => {
@@ -8094,11 +8150,12 @@ export function App() {
     }
     if (togglingItemId === item.id) return;
 
-    const prevActive = item.active !== false && !(item.trackStock !== false && (item.currentStockMilli ?? 0) <= 0);
+    const effectiveStockMilli = item.totalStockMilli ?? item.currentStockMilli ?? 0;
+    const prevActive = item.active !== false && !(item.trackStock !== false && effectiveStockMilli <= 0);
     const newActive = !prevActive;
 
     // Prevent manually activating a product that has zero stock
-    if (newActive && item.trackStock !== false && (item.currentStockMilli ?? 0) <= 0) {
+    if (newActive && item.trackStock !== false && effectiveStockMilli <= 0) {
       playAlertTone();
       showToast(`Cannot activate "${item.name}" with 0 stock. Please restock the product first.`, 'warning');
       return;
@@ -9744,19 +9801,78 @@ export function App() {
                 </button>
               )}
 
-              {/* 2b. Wholesale Billing (Traditional A4 Tax Invoices) - STRICTLY ADMIN ONLY */}
+              {/* 2b. Wholesale Parent Accordion with 3 Sub-Modules - STRICTLY ADMIN / MANAGER */}
               {user?.role !== 'cashier' && isModuleVisible('wholesale') && (
-                <button
-                  type="button"
-                  className={`sidebar-nav-item ${activeTab === 'wholesale' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('wholesale')}
-                  title="Wholesale Billing (B2B Tax Invoices)"
-                >
-                  <span className="nav-icon">
-                    <Warehouse size={20} strokeWidth={2.2} />
-                  </span>
-                  <span className="nav-text">Wholesale Billing</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className={`sidebar-nav-item ${isWholesaleTabActive ? 'has-active-child' : ''} ${isWholesaleOpen && !isWholesaleTabActive ? 'open-highlight' : ''}`}
+                    onClick={() => {
+                      if (isSidebarCollapsed) {
+                        setIsSidebarCollapsed(false);
+                      }
+                      handleWholesaleClick();
+                    }}
+                    aria-expanded={isWholesaleOpen}
+                    title="Wholesale (B2B Billing, Wholesale Invoices, Sales Analysis)"
+                  >
+                    <span className="nav-icon">
+                      <Warehouse size={20} strokeWidth={2.2} />
+                    </span>
+                    <span className="nav-text">Wholesale</span>
+                    <span className="nav-right-slot">
+                      <span className={`sidebar-chevron ${isWholesaleOpen ? 'open' : ''}`} aria-hidden="true">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                          <polyline points="6 9 12 15 18 9" />
+                        </svg>
+                      </span>
+                    </span>
+                  </button>
+
+                  {!isSidebarCollapsed && isWholesaleOpen && (
+                    <div className="sidebar-sub-items">
+                      {isModuleVisible('wholesale.billing') && (
+                        <button
+                          type="button"
+                          className={`sidebar-nav-item ${activeTab === 'wholesale' ? 'active' : ''}`}
+                          onClick={() => setActiveTab('wholesale')}
+                          title="Wholesale Billing"
+                        >
+                          <span className="nav-icon">
+                            <ShoppingCart size={16} strokeWidth={2.2} />
+                          </span>
+                          <span className="nav-text">Wholesale Billing</span>
+                        </button>
+                      )}
+                      {isModuleVisible('wholesale.invoices') && (
+                        <button
+                          type="button"
+                          className={`sidebar-nav-item ${activeTab === 'wholesale-invoices' ? 'active' : ''}`}
+                          onClick={() => setActiveTab('wholesale-invoices')}
+                          title="Wholesale Invoices"
+                        >
+                          <span className="nav-icon">
+                            <BookOpen size={16} strokeWidth={2.2} />
+                          </span>
+                          <span className="nav-text">Wholesale Invoices</span>
+                        </button>
+                      )}
+                      {isModuleVisible('wholesale.analysis') && (
+                        <button
+                          type="button"
+                          className={`sidebar-nav-item ${activeTab === 'wholesale-analysis' ? 'active' : ''}`}
+                          onClick={() => setActiveTab('wholesale-analysis')}
+                          title="Wholesale Sales Analysis"
+                        >
+                          <span className="nav-icon">
+                            <TrendingUp size={16} strokeWidth={2.2} />
+                          </span>
+                          <span className="nav-text">Sales Analysis</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
 
               {/* 3. Cashier Shifts: ONLY for Cashier */}
@@ -9783,32 +9899,6 @@ export function App() {
                 </button>
               )}
 
-              {/* 3b. Notifications & Shift Alerts: Strictly Super Admin & Store Manager */}
-              {user.role !== 'cashier' && isModuleVisible('notifications') && (
-                <button
-                  type="button"
-                  className={`sidebar-nav-item ${activeTab === 'notifications' ? 'active' : ''} ${unreadShiftNotifCount > 0 ? 'has-badge' : ''}`}
-                  onClick={() => setActiveTab('notifications')}
-                  title={`Notifications & Shift Alerts (${unreadShiftNotifCount > 0 ? `${unreadShiftNotifCount} unread` : `${shiftNotifications.length} alerts`})`}
-                >
-                  <span className="nav-icon">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
-                      <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
-                    </svg>
-                  </span>
-                  <span className="nav-text">Notifications</span>
-                  <span className="nav-right-slot">
-                    {unreadShiftNotifCount > 0 ? (
-                      <span className="nav-count-badge notif-alert-badge" style={{ background: 'var(--primary, #0F766E)', color: '#ffffff', fontWeight: 800 }}>
-                        {unreadShiftNotifCount}
-                      </span>
-                    ) : shiftNotifications.length > 0 ? (
-                      <span className="nav-count-badge">{shiftNotifications.length}</span>
-                    ) : null}
-                  </span>
-                </button>
-              )}
               {user.role !== 'cashier' && isModuleVisible('items') && (
                 <button
                   type="button"
@@ -10451,6 +10541,18 @@ export function App() {
                   Wholesale Billing &amp; B2B Tax Invoices
                 </h1>
               </div>
+            ) : displayTab === 'wholesale-invoices' || activeTab === 'wholesale-invoices' ? (
+              <div className="top-wholesale-header-left">
+                <h1 className="top-wholesale-title" title="Wholesale Invoices">
+                  Wholesale Invoices
+                </h1>
+              </div>
+            ) : displayTab === 'wholesale-analysis' || activeTab === 'wholesale-analysis' ? (
+              <div className="top-wholesale-header-left">
+                <h1 className="top-wholesale-title" title="Wholesale Sales Analysis">
+                  Wholesale Sales Analysis
+                </h1>
+              </div>
             ) : displayTab === 'settings' || activeTab === 'settings' ? (
               <div className="top-settings-header-left">
                 <h1 className="top-settings-title" title="Business Configuration & Settings">
@@ -10524,26 +10626,23 @@ export function App() {
                 }}
                 showToast={(msg, type) => showToast(msg, type)}
               />
-              {user?.role !== 'cashier' && (
+              {user?.role !== 'cashier' && isModuleVisible('notifications') && (
                 <div className="top-notif-wrapper" ref={notifPopoverRef}>
                   <button
                     type="button"
-                    className={`top-notification-btn ${showTopNotifPopover ? 'active' : ''}`}
+                    className={`top-notification-btn ${activeTab === 'notifications' || showTopNotifPopover ? 'active' : ''}`}
                     aria-label="Notifications"
                     title={
                       unreadShiftNotifCount > 0
                         ? `${unreadShiftNotifCount} New Shift Notification${unreadShiftNotifCount > 1 ? 's' : ''}`
-                        : user?.role === 'cashier'
-                          ? 'Terminal Notifications'
-                          : totalStockAlerts > 0
-                            ? `${totalStockAlerts} Inventory Alert${totalStockAlerts > 1 ? 's' : ''} (${outOfStockItems.length} out of stock, ${lowStockItems.length} low stock)`
-                            : 'Notifications'
+                        : totalStockAlerts > 0
+                          ? `${totalStockAlerts} Inventory Alert${totalStockAlerts > 1 ? 's' : ''} (${outOfStockItems.length} out of stock, ${lowStockItems.length} low stock)`
+                          : 'Notifications & Shift Activity'
                     }
                     onClick={() => {
-                      setShowTopNotifPopover((prev) => !prev);
-                      if (!showTopNotifPopover) {
-                        loadNotifications();
-                      }
+                      setShowTopNotifPopover(false);
+                      setActiveTab('notifications');
+                      loadNotifications();
                     }}
                   >
                     <span className="notif-icon">
@@ -14608,7 +14707,7 @@ export function App() {
               </div>
             )}
 
-            {/* TAB: WHOLESALE BILLING & B2B TAX INVOICES - STRICTLY ADMIN ONLY */}
+            {/* TAB: WHOLESALE BILLING & B2B TAX INVOICES */}
             {displayTab === 'wholesale' && user && user.role !== 'cashier' && (
               <div className="tab-content-wrapper" key={`wholesale-${selectedBranchScope}`}>
                 <WholesaleBillingView
@@ -14624,6 +14723,31 @@ export function App() {
                   }}
                   showToast={showToast}
                   onNavigateToSettings={() => setActiveTab('settings')}
+                  onNavigateToInvoices={() => setActiveTab('wholesale-invoices')}
+                />
+              </div>
+            )}
+
+            {/* TAB: WHOLESALE INVOICES & KHATA LEDGER */}
+            {displayTab === 'wholesale-invoices' && user && user.role !== 'cashier' && (
+              <div className="tab-content-wrapper" key={`wholesale-invoices-${selectedBranchScope}`}>
+                <WholesaleInvoicesView
+                  selectedBranch={selectedBranchScope}
+                  showToast={showToast}
+                  onRefreshData={async () => {
+                    loadItems();
+                    loadInvoices();
+                  }}
+                />
+              </div>
+            )}
+
+            {/* TAB: WHOLESALE SALES ANALYSIS */}
+            {displayTab === 'wholesale-analysis' && user && user.role !== 'cashier' && (
+              <div className="tab-content-wrapper" key={`wholesale-analysis-${selectedBranchScope}`}>
+                <WholesaleSalesAnalysisView
+                  selectedBranch={selectedBranchScope}
+                  showToast={showToast}
                 />
               </div>
             )}
@@ -15137,20 +15261,20 @@ export function App() {
                             </button>
                             <ToggleSwitch
                               id={`mobile-toggle-item-active-${i.id}`}
-                              checked={i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0)}
+                              checked={i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0)}
                               onChange={() => handleToggleItemActive(i)}
-                              disabled={!can(user?.role as any, 'items.write') || togglingItemId === i.id || (i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0 && i.active === false)}
+                              disabled={!can(user?.role as any, 'items.write') || togglingItemId === i.id || (i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0 && i.active === false)}
                               loading={togglingItemId === i.id}
                               title={
                                 !can(user?.role as any, 'items.write')
                                   ? "You don't have permission to change product status"
-                                  : (i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0)
+                                  : (i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0)
                                     ? 'Out of stock (Inactive) · Restock to activate'
                                     : i.active !== false
                                       ? 'Active · click to deactivate'
                                       : 'Inactive · click to activate'
                               }
-                              ariaLabel={i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0) ? 'Active' : 'Inactive'}
+                              ariaLabel={i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0) ? 'Active' : 'Inactive'}
                             />
                           </div>
                           <button
@@ -15319,7 +15443,7 @@ export function App() {
                                   {i.purchaseDate ? new Date(i.purchaseDate).toLocaleDateString('en-IN') : '—'}
                                 </td>
                                 <td className="col-nowrap">
-                                  {i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0) ? (
+                                  {i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0) ? (
                                     <span className="badge badge-emerald" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>Active</span>
                                   ) : (
                                     <span className="badge badge-amber" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>Inactive</span>
@@ -15369,20 +15493,20 @@ export function App() {
                                     </button>
                                     <ToggleSwitch
                                       id={`toggle-item-active-${i.id}`}
-                                      checked={i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0)}
+                                      checked={i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0)}
                                       onChange={() => handleToggleItemActive(i)}
-                                      disabled={!can(user?.role as any, 'items.write') || togglingItemId === i.id || (i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0 && i.active === false)}
+                                      disabled={!can(user?.role as any, 'items.write') || togglingItemId === i.id || (i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0 && i.active === false)}
                                       loading={togglingItemId === i.id}
                                       title={
                                         !can(user?.role as any, 'items.write')
                                           ? "You don't have permission to change product status"
-                                          : (i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0)
+                                          : (i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0)
                                             ? 'Out of stock (Inactive) · Restock to activate'
                                             : i.active !== false
                                               ? 'Active · click to deactivate'
                                               : 'Inactive · click to activate'
                                       }
-                                      ariaLabel={i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0) ? 'Active' : 'Inactive'}
+                                      ariaLabel={i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0) ? 'Active' : 'Inactive'}
                                     />
                                     <button
                                       className="btn btn-secondary btn-icon-delete"

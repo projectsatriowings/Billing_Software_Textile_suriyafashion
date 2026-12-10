@@ -69,6 +69,8 @@ export async function syncItemStockStatus(
     active: boolean;
     deactivation_reason: string | null;
     stock_milli: string | number;
+    variant_stock_milli?: string | number;
+    active_variants_count?: string | number;
   }>(
     `SELECT
        i.id,
@@ -93,7 +95,21 @@ export async function syncItemStockStatus(
              OR (COALESCE(?, i.branch_id) IS NULL)
            )
            AND (sm.location IS NULL OR UPPER(sm.location) NOT IN ('DAMAGED', 'DEFECTIVE'))
-       ), 0)::bigint AS stock_milli
+       ), 0)::bigint AS stock_milli,
+       COALESCE((
+         SELECT SUM(v.stock_milli)
+         FROM variants v
+         WHERE v.product_id = i.id
+           AND v.tenant_id = i.tenant_id
+           AND v.active = TRUE
+       ), 0)::bigint AS variant_stock_milli,
+       (
+         SELECT COUNT(*)::int
+         FROM variants v
+         WHERE v.product_id = i.id
+           AND v.tenant_id = i.tenant_id
+           AND v.active = TRUE
+       ) AS active_variants_count
      FROM items i
      WHERE i.tenant_id = ? AND i.id = ANY(?)`,
     [
@@ -113,7 +129,10 @@ export async function syncItemStockStatus(
     const trackStock = Boolean(item.track_stock);
     const currentActive = Boolean(item.active);
     const currentReason = (item.deactivation_reason as DeactivationReason) || null;
-    const stockMilli = Number(item.stock_milli || 0);
+    const moveStockMilli = Number(item.stock_milli || 0);
+    const activeVariantsCount = Number(item.active_variants_count || 0);
+    const variantStockMilli = Number(item.variant_stock_milli || 0);
+    const stockMilli = activeVariantsCount > 0 ? Math.max(moveStockMilli, variantStockMilli) : moveStockMilli;
 
     if (!trackStock) {
       results.push({

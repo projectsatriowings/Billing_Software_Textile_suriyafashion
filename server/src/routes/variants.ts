@@ -2,6 +2,7 @@ import { requirePerm } from '../auth.ts';
 import { bad, conflict, notFound, V, type Router } from '../http.ts';
 import { newId } from '../security.ts';
 import { audit } from '../audit.ts';
+import { syncItemStockStatus } from '../services/stockStatus.ts';
 
 export function formatVariant(r: any) {
   return {
@@ -112,14 +113,17 @@ export function registerVariants(r: Router) {
         savedVariants.push(await q.one('SELECT * FROM variants WHERE id = ?', [variantId]));
       }
 
-      // Update parent product stock to sum of all variant stocks
+      // Update parent product active status based on variant stock
       const totalStockRow = await q.one<{ total: string }>(
         `SELECT COALESCE(SUM(stock_milli), 0) AS total FROM variants WHERE tenant_id = ? AND product_id = ? AND active = TRUE`,
         [tenantId, productId],
       );
       const totalStockMilli = Number(totalStockRow?.total || 0);
-      if (item.track_stock && totalStockMilli > 0) {
+      const isTrackStock = (item.trackStock ?? item.track_stock) !== false;
+      if (isTrackStock && totalStockMilli > 0) {
         await q.exec(`UPDATE items SET active = TRUE, deactivation_reason = NULL, updated_at = now() WHERE id = ?`, [productId]);
+      } else {
+        await syncItemStockStatus(q, tenantId, [productId], item.branchId ?? item.branch_id);
       }
 
       await audit(q, ctx, { action: 'product.variants.save', entity: 'product', entityId: productId, detail: { count: savedVariants.length } });
@@ -158,6 +162,7 @@ export function registerVariants(r: Router) {
     );
 
     const updated = await ctx.db.one('SELECT * FROM variants WHERE id = ?', [variantId]);
+    await syncItemStockStatus(ctx.db, tenantId, [cur.product_id ?? cur.productId]);
     return { variant: formatVariant(updated) };
   });
 

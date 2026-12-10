@@ -1154,7 +1154,13 @@ export interface DaywiseSalesRow {
   netSalesMinor: number;
   discountMinor: number;
   gstMinor: number;
+  cogsMinor?: number;
   grossProfitMinor: number;
+  newSaleProfitMinor?: number;
+  returnDateReversalMinor?: number;
+  originalProfitMinor?: number;
+  linkedReturnsMinor?: number;
+  adjustedProfitMinor?: number;
   marginPct: number;
   prevWeekSameDayChangePct: number | null;
 }

@@ -13,6 +13,7 @@ import { resolveBranchScope } from '../branchScope.ts';
 import { invalidateTodayDashboardCache } from './dashboard.ts';
 import { sendInvoiceBillSms } from '../services/smsService.ts';
 import { generateInvoicePdf } from '../services/invoicePdfGenerator.ts';
+import { loadPrintableWholesaleInvoice } from './wholesale.ts';
 import { assertBranchStockAvailable, syncItemStockStatus } from '../services/stockStatus.ts';
 
 export function registerInvoices(r: Router) {
@@ -104,6 +105,11 @@ export function registerInvoices(r: Router) {
         paidMinor: Number(r.paidMinor ?? r.paid_minor),
         balanceMinor: Number(r.balanceMinor ?? r.balance_minor),
         returnedMinor: Number(r.returnedMinor ?? r.returned_minor ?? 0),
+        refundAmountMinor: Number(r.refundAmountMinor ?? r.refund_amount_minor ?? 0),
+        refundMode: (r.refundMode ?? r.refund_mode) || null,
+        isExchange: Boolean(r.isExchange ?? r.is_exchange),
+        exchangeId: (r.exchangeId ?? r.exchange_id) || null,
+        exchangeAdjustedMinor: Number(r.exchangeAdjustedMinor ?? r.exchange_adjusted_minor ?? 0),
         creditNotes: r.creditNotes || r.credit_notes || [],
         fullyReturned: Boolean(r.fullyReturned ?? r.fully_returned),
         linkedInvoiceId: r.linkedInvoiceId ?? r.linked_invoice_id,
@@ -929,13 +935,23 @@ export function registerInvoices(r: Router) {
         const calcL = calculated.lines[i];
         const lineId = newId('inl');
 
+        let lineCostMinor = 0;
+        if (item.variantId) {
+          const vCost = await q.one<any>('SELECT cost_minor FROM variants WHERE id = ? AND tenant_id = ?', [item.variantId, tenantId]);
+          lineCostMinor = Number(vCost?.costMinor ?? vCost?.cost_minor ?? 0);
+        }
+        if (!lineCostMinor && item.itemId) {
+          const iCost = await q.one<any>('SELECT cost_minor FROM items WHERE id = ? AND tenant_id = ?', [item.itemId, tenantId]);
+          lineCostMinor = Number(iCost?.costMinor ?? iCost?.cost_minor ?? 0);
+        }
+
         await q.exec(
           `INSERT INTO invoice_lines (
             id, tenant_id, branch_id, invoice_id, pos, item_id, name, hsn, unit,
             qty_milli, price_minor, discount_minor, tax_rate_bp, inclusive,
             taxable_minor, cgst_minor, sgst_minor, igst_minor, total_minor,
-            variant_id, line_type, decimal_qty, is_temporary, supplier_invoice_number
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            variant_id, line_type, decimal_qty, is_temporary, supplier_invoice_number, cost_minor
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             lineId,
             tenantId,
@@ -961,6 +977,7 @@ export function registerInvoices(r: Router) {
             item.decimalQty != null ? item.decimalQty : (item.qtyMilli / 1000),
             Boolean(item.isTemporary),
             item.supplierInvoiceNumber || null,
+            lineCostMinor,
           ],
         );
 
@@ -1003,8 +1020,27 @@ export function registerInvoices(r: Router) {
 
         // Deduct inventory at the sale's branch location (verifying item exists to prevent foreign key errors)
         if (item.itemId) {
-          const itemExists = await q.one('SELECT id FROM items WHERE id = ? AND tenant_id = ? LIMIT 1', [item.itemId, tenantId]);
+          const itemExists = await q.one<{ id: string; track_stock?: boolean; trackStock?: boolean }>(
+            'SELECT id, track_stock FROM items WHERE id = ? AND tenant_id = ? LIMIT 1',
+            [item.itemId, tenantId],
+          );
           if (itemExists) {
+            const tracksStock = Boolean(itemExists.trackStock ?? itemExists.track_stock ?? true);
+            if (tracksStock && item.qtyMilli > 0) {
+              const stockRow = await q.one<{ stock_milli?: number; stockMilli?: number }>(
+                `SELECT COALESCE(SUM(qty_milli), 0)::bigint AS stock_milli
+                 FROM stock_moves
+                 WHERE item_id = ? AND tenant_id = ? AND (branch_id = ? OR branch_id IS NULL)`,
+                [item.itemId, tenantId, invoiceBranchId],
+              );
+              const availMilli = Number(stockRow?.stockMilli ?? stockRow?.stock_milli ?? 0);
+              if (availMilli < item.qtyMilli) {
+                throw Object.assign(
+                  new Error(`Insufficient stock for ${item.name}: available ${availMilli / 1000}, requested ${item.qtyMilli / 1000}`),
+                  { status: 400 },
+                );
+              }
+            }
             await q.exec(
               `INSERT INTO stock_moves (id, tenant_id, branch_id, item_id, location, qty_milli, kind, ref_type, ref_id, user_id, bdate, notes, variant_id)
                VALUES (?, ?, ?, ?, ?, ?, 'sale', 'invoice', ?, ?, ?, ?, ?)`,
@@ -1192,6 +1228,48 @@ export function registerInvoices(r: Router) {
     );
     const payments = await db.query('SELECT * FROM payments WHERE invoice_id = ? ORDER BY created_at ASC', [inv.id]);
 
+    let exchangeMeta: PrintableBill['exchange'] = null;
+    const isExchangeBill = Boolean(inv.isExchange ?? inv.is_exchange);
+    const invExchangeId = inv.exchangeId ?? inv.exchange_id ?? null;
+    if (isExchangeBill && invExchangeId) {
+      const invTenantId = inv.tenantId ?? inv.tenant_id;
+      const cnRow = await db.one(
+        `SELECT * FROM invoices WHERE tenant_id = ? AND exchange_id = ? AND kind = 'credit_note' AND status = 'posted' LIMIT 1`,
+        [invTenantId, invExchangeId],
+      );
+      if (cnRow) {
+        const cnLines = await db.query(
+          `SELECT * FROM invoice_lines WHERE invoice_id = ? ORDER BY pos ASC`,
+          [cnRow.id],
+        );
+        const origBillId = cnRow.linkedInvoiceId ?? cnRow.linked_invoice_id ?? null;
+        const origBillRow = origBillId
+          ? await db.one('SELECT number FROM invoices WHERE id = ?', [origBillId])
+          : null;
+        const returnTotalMinor = Number(cnRow.totalMinor ?? cnRow.total_minor ?? 0);
+        const invTotalMinor = Number(inv.totalMinor ?? inv.total_minor ?? 0);
+        const adjustedMinor = Number(inv.exchangeAdjustedMinor ?? inv.exchange_adjusted_minor ?? Math.min(returnTotalMinor, invTotalMinor));
+        const customerRefundMinor = Number(cnRow.refundAmountMinor ?? cnRow.refund_amount_minor ?? Math.max(0, returnTotalMinor - invTotalMinor));
+        exchangeMeta = {
+          exchangeId: String(invExchangeId),
+          creditNoteNumber: cnRow.number || null,
+          origBillNumber: origBillRow?.number || null,
+          returnedLines: cnLines.map((rl: any) => ({
+            name: rl.name,
+            qtyMilli: Number(rl.qtyMilli ?? rl.qty_milli ?? 0),
+            priceMinor: Number(rl.priceMinor ?? rl.price_minor ?? 0),
+            totalMinor: Number(rl.totalMinor ?? rl.total_minor ?? 0),
+            condition: rl.itemCondition ?? rl.item_condition ?? 'resellable',
+          })),
+          returnTotalMinor,
+          exchangeAdjustedMinor: adjustedMinor,
+          customerPayableMinor: Math.max(0, invTotalMinor - returnTotalMinor),
+          customerRefundMinor,
+          refundMode: cnRow.refundMode ?? cnRow.refund_mode ?? null,
+        };
+      }
+    }
+
     const rawType = inv.invoiceType ?? inv.invoice_type;
     const isWholesale = rawType === 'wholesale';
 
@@ -1372,6 +1450,7 @@ export function registerInvoices(r: Router) {
       customFields,
       intra: Boolean(inv.intra !== false),
       wholesale: wholesaleMeta,
+      exchange: exchangeMeta,
     };
 
     return { printable, isWholesale, paper, shop, inv };
@@ -1379,7 +1458,14 @@ export function registerInvoices(r: Router) {
 
   // Print Bill (HTML Thermal / A4 receipt) or Download PDF if requested via format=pdf / download=true
   r.get('/api/invoices/:id/print', async (ctx) => {
-    const { printable, isWholesale, paper, shop, inv } = await loadPrintableInvoice(ctx.db, ctx.params.id, ctx.query.paper);
+    let loaded: { printable: PrintableBill; isWholesale: boolean; paper: string; shop: any; inv: any };
+    try {
+      loaded = await loadPrintableInvoice(ctx.db, ctx.params.id, ctx.query.paper);
+    } catch {
+      const wh = await loadPrintableWholesaleInvoice(ctx.db, ctx.params.id, ctx.query.paper);
+      loaded = { printable: wh.printable, isWholesale: true, paper: wh.paper, shop: wh.shop, inv: wh.inv };
+    }
+    const { printable, isWholesale, paper, shop, inv } = loaded;
 
     // Support direct PDF download mode via query parameter
     if (ctx.query.format === 'pdf' || ctx.query.download === 'true') {
@@ -1397,13 +1483,23 @@ export function registerInvoices(r: Router) {
       qrSvgMarkup = qrSvg(upi, { size: 120 });
     }
 
-    const html = renderBillDoc(printable, { ...DEFAULT_CONFIG.template, paper: paper as any }, { qrSvg: qrSvgMarkup, qrCaption: 'Scan UPI to pay', autoPrint });
+    const forcePaper = (ctx.query.paper === 'thermal80' || ctx.query.paper === 'thermal58' || ctx.query.paper === 'wholesale_a4')
+      ? (ctx.query.paper as 'thermal80' | 'thermal58' | 'wholesale_a4')
+      : undefined;
+    const html = renderBillDoc(printable, { ...DEFAULT_CONFIG.template, paper: paper as any }, { qrSvg: qrSvgMarkup, qrCaption: 'Scan UPI to pay', autoPrint, forcePaper });
     return new HtmlResponse(html);
   });
 
   // Dedicated Invoice PDF Download Endpoint (Authenticated via requireUser)
   r.get('/api/invoices/:id/download-pdf', requireUser, async (ctx) => {
-    const { printable, isWholesale, inv } = await loadPrintableInvoice(ctx.db, ctx.params.id, ctx.query.paper);
+    let loaded: { printable: PrintableBill; isWholesale: boolean; inv: any };
+    try {
+      loaded = await loadPrintableInvoice(ctx.db, ctx.params.id, ctx.query.paper);
+    } catch {
+      const wh = await loadPrintableWholesaleInvoice(ctx.db, ctx.params.id, ctx.query.paper);
+      loaded = { printable: wh.printable, isWholesale: true, inv: wh.inv };
+    }
+    const { printable, isWholesale, inv } = loaded;
     if ((inv.tenantId ?? inv.tenant_id) !== ctx.user!.tenantId) {
       throw forbidden('You cannot access this invoice');
     }
@@ -1496,7 +1592,19 @@ export function registerInvoices(r: Router) {
       const alt4 = rawToken.replace(/c/g, 'o');
       inv = await ctx.db.one('SELECT * FROM invoices WHERE share_token = ? OR share_token = ?', [alt3, alt4]);
     }
-    if (!inv) throw notFound('Bill not found or link has expired.');
+    if (!inv) {
+      const wh = await ctx.db.one('SELECT * FROM wholesale_invoices WHERE share_token = ? OR LOWER(share_token) = LOWER(?)', [rawToken, rawToken]);
+      if (!wh) throw notFound('Bill not found or link has expired.');
+      const loadedWh = await loadPrintableWholesaleInvoice(ctx.db, wh.id, ctx.query.paper);
+      const pdfBuffer = await generateInvoicePdf(loadedWh.printable);
+      const safeNumber = (loadedWh.printable.number || 'WH').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const filename = `Wholesale_Invoice_${safeNumber}.pdf`;
+      if (ctx.query.format !== 'html') {
+        return new FileResponse(pdfBuffer, 'application/pdf', filename, 'inline');
+      }
+      const html = renderBillDoc(loadedWh.printable, { ...DEFAULT_CONFIG.template, paper: loadedWh.paper as any }, { autoPrint: false, forcePaper: loadedWh.paper as any });
+      return new HtmlResponse(html);
+    }
 
     const { printable, isWholesale, paper, shop } = await loadPrintableInvoice(ctx.db, inv.id, ctx.query.paper);
     const pdfBuffer = await generateInvoicePdf(printable);
