@@ -5413,34 +5413,22 @@ export function App() {
     return normalCartItems.reduce((acc, c) => acc + c.item.priceMinor * c.qty, 0);
   }, [normalCartItems]);
 
-  const newItemsTaxMinor = useMemo(() => {
-    return normalCartItems.reduce((acc, c) => {
-      const taxable = c.item.priceMinor * c.qty;
-      const tax = Math.round((taxable * (c.item.taxRateBp || 0)) / 10000);
-      return acc + tax;
-    }, 0);
-  }, [normalCartItems]);
+  const newItemsTaxMinor = 0;
 
-  const newItemsSubtotalMinor = newItemsTaxableMinor + newItemsTaxMinor;
-  const newItemsCgstMinor = Math.floor(newItemsTaxMinor / 2);
-  const newItemsSgstMinor = newItemsTaxMinor - newItemsCgstMinor;
+  const newItemsSubtotalMinor = newItemsTaxableMinor;
+  const newItemsCgstMinor = 0;
+  const newItemsSgstMinor = 0;
 
   // Cart Taxable & Taxes for General POS or Exchange
   const cartTaxableMinor = isExchangeActive
     ? newItemsTaxableMinor
     : cart.reduce((acc, c) => acc + c.item.priceMinor * c.qty, 0);
 
-  const cartTaxMinor = isExchangeActive
-    ? newItemsTaxMinor
-    : cart.reduce((acc, c) => {
-      const taxable = c.item.priceMinor * c.qty;
-      const tax = Math.round((taxable * (c.item.taxRateBp || 0)) / 10000);
-      return acc + tax;
-    }, 0);
+  const cartTaxMinor = 0;
 
-  const cartCgstMinor = isExchangeActive ? newItemsCgstMinor : Math.floor(cartTaxMinor / 2);
-  const cartSgstMinor = isExchangeActive ? newItemsSgstMinor : cartTaxMinor - cartCgstMinor;
-  const cartSubtotalMinor = cartTaxableMinor + cartTaxMinor;
+  const cartCgstMinor = 0;
+  const cartSgstMinor = 0;
+  const cartSubtotalMinor = cartTaxableMinor;
   const cartTotalMinor = cartSubtotalMinor;
   const percentDiscountMinor = Math.round((cartTotalMinor * appliedDiscountPercent) / 100);
   const maxPointsDiscountMinor = Math.max(0, cartTotalMinor - percentDiscountMinor);
@@ -6752,7 +6740,7 @@ export function App() {
             qtyMilli: Math.round(c.qty * 1000),
             priceMinor: Math.round(c.item.priceMinor),
             discountMinor: (promoEvalResult?.lineDiscounts[idx] || 0) + lineOfferDiscount,
-            taxRateBp: Math.round(c.item.taxRateBp || 0),
+            taxRateBp: 0,
             inclusive: false,
             unit: c.item.unit,
             hsn: c.item.hsn,
@@ -6867,7 +6855,7 @@ export function App() {
           qtyMilli: Math.round(c.qty * 1000),
           priceMinor: Math.round(c.item.priceMinor),
           discountMinor: (promoEvalResult?.lineDiscounts[idx] || 0) + lineOfferDiscount,
-          taxRateBp: Math.round(c.item.taxRateBp || 0),
+          taxRateBp: 0,
           inclusive: false,
           unit: c.item.unit,
           hsn: c.item.hsn,
@@ -11878,12 +11866,8 @@ export function App() {
                                 const mrp = getItemMrp(item);
                                 const storePrice = item.priceMinor;
                                 const lineTaxable = storePrice * qty;
-                                const taxRateBp = item.taxRateBp || 0;
-                                const lineGst = isReturn ? 0 : Math.round((lineTaxable * taxRateBp) / 10000);
-                                const lineTotal = lineTaxable + lineGst;
-                                const unitGst = isReturn ? 0 : Math.round((storePrice * taxRateBp) / 10000);
-                                const unitFinalPrice = storePrice + unitGst;
-                                const lineSavings = isReturn ? 0 : Math.max(0, (mrp - unitFinalPrice) * qty);
+                                const lineTotal = lineTaxable;
+                                const lineSavings = isReturn ? 0 : Math.max(0, (mrp - storePrice) * qty);
                                 const availStock = isReturn ? qty : getAvailableStockUnits(item.id, item);
                                 const isMaxStock = isReturn || (!cartItem.isTemporary && availStock !== Infinity && qty >= availStock);
 
@@ -12049,26 +12033,6 @@ export function App() {
                                                 </button>
                                               </div>
                                             )}
-                                            {taxRateBp > 0 && !isReturn && (
-                                              <span
-                                                className="bento-cart-tax-badge"
-                                                style={{
-                                                  background: '#f0fdfa',
-                                                  color: '#0f766e',
-                                                  border: '1px solid #99f6e4',
-                                                  borderRadius: '4px',
-                                                  padding: '1px 5px',
-                                                  fontSize: '0.68rem',
-                                                  fontWeight: 750,
-                                                  letterSpacing: '0.2px',
-                                                  display: 'inline-flex',
-                                                  alignItems: 'center',
-                                                  gap: '2px',
-                                                }}
-                                              >
-                                                GST {taxRateBp / 100}% (+{formatRupees(lineGst)})
-                                              </span>
-                                            )}
                                             {/* Promotion Badge directly below the product title (clean, without full product name) */}
                                             {promoBadgeText && (
                                               <span
@@ -12141,29 +12105,21 @@ export function App() {
                                                 borderRadius: '5px',
                                               }}
                                             />
-                                            <button
-                                              type="button"
-                                              onClick={() => toggleLengthUnit(cartIdx)}
+                                            <span
                                               style={{
                                                 fontSize: '0.68rem',
                                                 padding: '2px 5px',
                                                 borderRadius: '4px',
                                                 background: '#f1f5f9',
                                                 border: '1px solid #cbd5e1',
-                                                cursor: 'pointer',
                                                 fontWeight: 700,
                                                 color: '#334155',
                                               }}
-                                              title={`Current: ${cartItem.lengthUnit === 'yd' ? 'Yards' : 'Metres'} (1 yd = 0.9144 m). Click to convert.`}
+                                              title="Metres"
                                             >
-                                              {cartItem.lengthUnit === 'yd' ? 'yd' : 'm'}
-                                            </button>
+                                              m
+                                            </span>
                                           </div>
-                                          <span style={{ fontSize: '0.65rem', color: '#64748b' }}>
-                                            {cartItem.lengthUnit === 'yd'
-                                              ? `≈ ${(qty * 0.9144).toFixed(2)} m`
-                                              : `≈ ${(qty / 0.9144).toFixed(2)} yd`}
-                                          </span>
                                         </div>
                                       ) : (
                                         <div className="bento-qty-stepper">
@@ -12207,11 +12163,6 @@ export function App() {
                                       <span className="bento-store-val mono" style={isReturn ? { color: '#dc2626', fontWeight: 700 } : undefined}>
                                         {isReturn ? `-${formatRupees(Math.abs(storePrice))}` : formatRupees(storePrice)}
                                       </span>
-                                      {!isReturn && taxRateBp > 0 && (
-                                        <span style={{ fontSize: '0.67rem', color: '#0f766e', fontWeight: 600 }} title={`Final unit price including ${taxRateBp / 100}% GST`}>
-                                          +GST: {formatRupees(unitFinalPrice)}
-                                        </span>
-                                      )}
                                     </div>
 
                                     {/* Col 5: Total Product Price */}
@@ -12474,19 +12425,6 @@ export function App() {
                             >
                               <span>💡</span>
                               <span>{promoEvalResult.nudges[0].message}</span>
-                            </div>
-                          )}
-
-                          {/* CONSOLIDATED OVERALL GST WITH TAX BREAKDOWN */}
-                          {Boolean(shop?.gstEnabled) && (
-                            <div className="bento-summary-row tax-row">
-                              <div className="tax-label-group">
-                                <span className="summary-label">{isExchangeActive ? 'New Items GST Tax' : 'Total GST Amount'}</span>
-                                <span className="tax-sub-breakdown">
-                                  (CGST: {formatRupees(cartCgstMinor)} + SGST: {formatRupees(cartSgstMinor)})
-                                </span>
-                              </div>
-                              <span className="summary-val mono tax-val">+{formatRupees(cartTaxMinor)}</span>
                             </div>
                           )}
 
@@ -15000,21 +14938,23 @@ export function App() {
                           </svg>
                           <span>Bulk Print Labels</span>
                         </button>
-                        <button
-                          id="convert-supplier-invoice-btn"
-                          className="btn btn-secondary product-catalog-action-btn convert-invoice-btn"
-                          onClick={() => setShowSupplierInvoiceConverter(true)}
-                          title="Import products directly from a Supplier Invoice (PDF, JPG, PNG)"
-                        >
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                            <polyline points="14 2 14 8 20 8" />
-                            <line x1="8" y1="13" x2="16" y2="13" />
-                            <line x1="8" y1="17" x2="16" y2="17" />
-                            <polyline points="10 9 9 9 8 9" />
-                          </svg>
-                          <span>Import from Supplier Invoice</span>
-                        </button>
+                        {isModuleVisible('items.supplier_invoice_import') && (
+                          <button
+                            id="convert-supplier-invoice-btn"
+                            className="btn btn-secondary product-catalog-action-btn convert-invoice-btn"
+                            onClick={() => setShowSupplierInvoiceConverter(true)}
+                            title="Import products directly from a Supplier Invoice (PDF, JPG, PNG)"
+                          >
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                              <polyline points="14 2 14 8 20 8" />
+                              <line x1="8" y1="13" x2="16" y2="13" />
+                              <line x1="8" y1="17" x2="16" y2="17" />
+                              <polyline points="10 9 9 9 8 9" />
+                            </svg>
+                            <span>Import from Supplier Invoice</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -16474,7 +16414,11 @@ export function App() {
                 }}
                 showToast={showToast}
                 onReloadItems={loadItems}
-                onOpenSupplierInvoiceConverter={() => setShowSupplierInvoiceConverter(true)}
+                onOpenSupplierInvoiceConverter={
+                  isModuleVisible('items.supplier_invoice_import')
+                    ? () => setShowSupplierInvoiceConverter(true)
+                    : undefined
+                }
               />
             )}
 
@@ -20067,11 +20011,15 @@ export function App() {
               setShowBulkImportModal(false);
               setBulkImportInitialRows(null);
             }}
-            onOpenSupplierInvoiceConverter={() => {
-              setShowBulkImportModal(false);
-              setBulkImportInitialRows(null);
-              setShowSupplierInvoiceConverter(true);
-            }}
+            onOpenSupplierInvoiceConverter={
+              isModuleVisible('items.supplier_invoice_import')
+                ? () => {
+                    setShowBulkImportModal(false);
+                    setBulkImportInitialRows(null);
+                    setShowSupplierInvoiceConverter(true);
+                  }
+                : undefined
+            }
             onImportDone={() => {
               loadItems();
               loadCategories();
