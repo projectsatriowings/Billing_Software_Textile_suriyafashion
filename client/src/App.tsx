@@ -4874,9 +4874,38 @@ export function App() {
     }
     lastDesktopScanTimeRef.current[clean] = now;
 
-    // 1. Match item in memory by exact barcode, stripped barcode, no-leading-zero barcode, 12 vs 13-digit EAN, prefix/suffix, or SKU
+    // 1. Match item in memory by exact variant barcode/SKU first, then product barcode/SKU
     const cleanNoZero = clean.replace(/^0+/, '');
     const catalog = itemsRef.current.length > 0 ? itemsRef.current : items;
+
+    const findMatchingVariant = (it: Item) => {
+      if (!it.variants || it.variants.length === 0) return null;
+      return it.variants.find((v) => {
+        if (!v) return false;
+        const vBc = (v.barcode || '').trim().replace(/[\s\-]/g, '');
+        const vBcNoZero = vBc.replace(/^0+/, '');
+        if (vBc && (vBc === clean || (cleanNoZero && vBcNoZero === cleanNoZero))) return true;
+        if (v.sku && (v.sku.trim().toLowerCase() === rawClean.toLowerCase() || v.sku.trim().replace(/[\s\-]/g, '').toLowerCase() === clean.toLowerCase())) return true;
+        return false;
+      }) || null;
+    };
+
+    for (const it of catalog) {
+      if (!it || it.active === false) continue;
+      const mv = findMatchingVariant(it);
+      if (mv) {
+        if (mv.active === false || (it.trackStock !== false && (mv.stockMilli ?? 0) <= 0)) {
+          playAlertTone();
+          showToast(`⚠️ "${it.name}${mv.size ? ` (${mv.size})` : ''}" is inactive / out of stock and cannot be billed.`, 'warning');
+          return;
+        }
+        setActiveTab('pos');
+        handleSelectVariantFromPicker(mv, 1, it);
+        showToast(`🛒 Scanned: ${it.name}${mv.size ? ` (${mv.size})` : ''} (+1 in cart)`);
+        return;
+      }
+    }
+
     let matched = catalog.find((it) => {
       if (!it) return false;
       const itBc = (it.barcode || '').trim().replace(/[\s\-]/g, '');
@@ -4958,7 +4987,8 @@ export function App() {
               stockMilli: match.stock_milli,
               active: true,
             };
-            handleSelectVariantFromPicker(varObj);
+            handleSelectVariantFromPicker(varObj, 1, parentItem);
+            showToast(`🛒 Scanned: ${parentItem.name}${varObj.size ? ` (${varObj.size})` : ''} (+1 in cart)`);
             return;
           }
         }
@@ -4977,6 +5007,17 @@ export function App() {
       setActiveTab('pos');
 
       if (matched.itemType === 'variant') {
+        const matchedVar = findMatchingVariant(matched);
+        if (matchedVar) {
+          if (matchedVar.active === false || (matched.trackStock !== false && (matchedVar.stockMilli ?? 0) <= 0)) {
+            playAlertTone();
+            showToast(`⚠️ "${matched.name}${matchedVar.size ? ` (${matchedVar.size})` : ''}" is inactive / out of stock and cannot be billed.`, 'warning');
+            return;
+          }
+          handleSelectVariantFromPicker(matchedVar, 1, matched);
+          showToast(`🛒 Scanned: ${matched.name}${matchedVar.size ? ` (${matchedVar.size})` : ''} (+1 in cart)`);
+          return;
+        }
         setVariantPickerItem(matched);
         setVariantPickerCurrentVarId(null);
         setVariantPickerMode('add_to_cart');
@@ -7283,7 +7324,13 @@ export function App() {
             const exactBarcodeOrSku = items.find(
               (it) =>
                 (it.barcode && it.barcode.trim().replace(/[\s\-]/g, '') === qClean) ||
-                (it.sku && it.sku.trim().toLowerCase() === qLower)
+                (it.sku && it.sku.trim().toLowerCase() === qLower) ||
+                (it.variants &&
+                  it.variants.some(
+                    (v) =>
+                      (v.barcode && v.barcode.trim().replace(/[\s\-]/g, '') === qClean) ||
+                      (v.sku && v.sku.trim().toLowerCase() === qLower)
+                  ))
             );
             if (exactBarcodeOrSku) {
               handleBarcodeScanned(q);
