@@ -834,7 +834,7 @@ export function registerItemsBulk(r: Router) {
                     tax_rate_bp = CASE WHEN (?::boolean) THEN ? ELSE tax_rate_bp END,
                     barcode = COALESCE(barcode, ?),
                     barcode_type = COALESCE(barcode_type, ?),
-                    category = COALESCE(category, ?),
+                    category = COALESCE(NULLIF(?, ''), category),
                     category_id = COALESCE(?, category_id),
                     subcategory_id = COALESCE(?, subcategory_id),
                     product_type = COALESCE(NULLIF(?, ''), product_type),

@@ -385,6 +385,8 @@ export function registerInventory(r: Router) {
           i.hsn,
           i.unit,
           i.category,
+          c_main.name AS category_name,
+          c_sub.name AS subcategory_name,
           i.price_minor,
           COALESCE(i.cost_minor, 0) AS cost_minor,
           i.reorder_milli,
@@ -415,6 +417,8 @@ export function registerInventory(r: Router) {
           i.updated_at
         FROM items i
         LEFT JOIN branches b ON b.id = i.branch_id AND b.tenant_id = i.tenant_id
+        LEFT JOIN categories c_main ON c_main.id = i.category_id AND c_main.tenant_id = i.tenant_id
+        LEFT JOIN categories c_sub ON c_sub.id = i.subcategory_id AND c_sub.tenant_id = i.tenant_id
         LEFT JOIN parties p ON p.id = i.preferred_supplier_id AND p.tenant_id = i.tenant_id AND (p.branch_id = i.branch_id OR p.branch_id IS NULL)
         ${whereSql}
       ),
@@ -464,7 +468,7 @@ export function registerInventory(r: Router) {
           imageUrl: r.imageUrl ?? r.image_url ?? null,
           hsn: r.hsn ?? null,
           unit: r.unit,
-          category: r.category ?? null,
+          category: (r.subcategoryName ?? r.subcategory_name ?? r.categoryName ?? r.category_name ?? r.category) ?? null,
           priceMinor: Number(r.priceMinor ?? r.price_minor ?? 0),
           costMinor: isAuthorizedForCost ? Number(r.costMinor ?? r.cost_minor ?? 0) : null,
           currentStockMilli: stockMilli,
