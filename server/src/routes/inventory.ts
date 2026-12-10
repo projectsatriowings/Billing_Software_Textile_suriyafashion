@@ -64,7 +64,11 @@ export function registerInventory(r: Router) {
             COALESCE(NULLIF(TRIM(i.category), ''), 'Uncategorized') AS category,
             COALESCE(i.reorder_milli, 0) AS reorder_milli,
             COALESCE(i.cost_minor, 0) AS cost_minor,
-            COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)::bigint AS stock_milli
+            CASE
+              WHEN EXISTS (SELECT 1 FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id)
+              THEN COALESCE((SELECT SUM(v.stock_milli) FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id), 0)
+              ELSE COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)
+            END::bigint AS stock_milli
           FROM items i
           WHERE i.tenant_id = ? ${branchClause} AND i.active = true AND i.track_stock = true
         )
@@ -96,7 +100,11 @@ export function registerInventory(r: Router) {
         `WITH item_stock AS (
           SELECT 
             COALESCE(NULLIF(TRIM(i.category), ''), 'Uncategorized') AS category,
-            COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)::bigint AS stock_milli,
+            CASE
+              WHEN EXISTS (SELECT 1 FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id)
+              THEN COALESCE((SELECT SUM(v.stock_milli) FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id), 0)
+              ELSE COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)
+            END::bigint AS stock_milli,
             COALESCE(i.cost_minor, 0) AS cost_minor
           FROM items i
           WHERE i.tenant_id = ? ${branchClause} AND i.active = true AND i.track_stock = true
@@ -148,7 +156,11 @@ export function registerInventory(r: Router) {
             i.unit,
             i.reorder_milli,
             i.preferred_supplier_id,
-            COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)::bigint AS stock_milli
+            CASE
+              WHEN EXISTS (SELECT 1 FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id)
+              THEN COALESCE((SELECT SUM(v.stock_milli) FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id), 0)
+              ELSE COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)
+            END::bigint AS stock_milli
           FROM items i
           LEFT JOIN branches b ON b.id = i.branch_id AND b.tenant_id = i.tenant_id
           WHERE i.tenant_id = ? ${branchClause} AND i.active = true AND i.track_stock = true
@@ -393,7 +405,11 @@ export function registerInventory(r: Router) {
           i.preferred_supplier_id,
           p.name AS preferred_supplier_name,
           p.phone AS preferred_supplier_phone,
-          COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)::bigint AS stock_milli,
+          CASE
+            WHEN EXISTS (SELECT 1 FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id)
+            THEN COALESCE((SELECT SUM(v.stock_milli) FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id), 0)
+            ELSE COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)
+          END::bigint AS stock_milli,
           COALESCE((
             SELECT json_agg(json_build_object(
               'id', v.id,

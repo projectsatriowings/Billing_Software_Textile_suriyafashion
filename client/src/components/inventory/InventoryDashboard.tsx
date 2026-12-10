@@ -152,6 +152,21 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
   const [pageSize, setPageSize] = useState<number>(15);
   const [mobileTableView, setMobileTableView] = useState<'cards' | 'table'>('cards');
 
+  // Compute effective stock milli: sum all variant stocks when variants exist, otherwise product stock
+  const getEffectiveStockMilli = useCallback((it: any): number => {
+    const matchedGlobal = items?.find((g) => g.id === it.id);
+    const itemVariants =
+      Array.isArray(it.variants) && it.variants.length > 0
+        ? it.variants
+        : Array.isArray(matchedGlobal?.variants) && matchedGlobal.variants.length > 0
+          ? matchedGlobal.variants
+          : [];
+    if (itemVariants.length > 0) {
+      return itemVariants.reduce((sum: number, v: any) => sum + Number(v.stockMilli ?? v.stock_milli ?? 0), 0);
+    }
+    return Number(it.totalStockMilli ?? it.currentStockMilli ?? (it.stock ? Number(it.stock) * 1000 : 0));
+  }, [items]);
+
   // Helper to filter and sort items locally as immediate fallback
   const getLocalFilteredItems = useCallback((rawItems: Item[]) => {
     let result = getBranchScopedItems(rawItems);
@@ -172,7 +187,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
 
     if (statusFilter && statusFilter !== 'all') {
       result = result.filter((it) => {
-        const stockMilli = it.currentStockMilli ?? ((it as any).stock ? Number((it as any).stock) * 1000 : 0);
+        const stockMilli = getEffectiveStockMilli(it);
         const reorderMilli = it.reorderMilli ?? 0;
         if (statusFilter === 'in_stock') {
           return stockMilli > 0 && (reorderMilli === 0 || stockMilli > reorderMilli);
@@ -193,13 +208,13 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
 
     result.sort((a, b) => {
       if (sortField === 'name_desc') return (b.name || '').localeCompare(a.name || '');
-      if (sortField === 'stock_asc') return (a.currentStockMilli ?? 0) - (b.currentStockMilli ?? 0);
-      if (sortField === 'stock_desc') return (b.currentStockMilli ?? 0) - (a.currentStockMilli ?? 0);
+      if (sortField === 'stock_asc') return getEffectiveStockMilli(a) - getEffectiveStockMilli(b);
+      if (sortField === 'stock_desc') return getEffectiveStockMilli(b) - getEffectiveStockMilli(a);
       return (a.name || '').localeCompare(b.name || '');
     });
 
     return result;
-  }, [getBranchScopedItems, categoryFilter, searchQuery, statusFilter, sortField]);
+  }, [getBranchScopedItems, getEffectiveStockMilli, categoryFilter, searchQuery, statusFilter, sortField]);
 
   // Compute immediate initial stats if items are already loaded
   const initialScoped = useMemo(() => {
@@ -759,7 +774,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
       }
 
       const rows = itemsToExport.map((item, idx) => {
-        const currentUnits = (item.currentStockMilli ?? 0) / 1000;
+        const currentUnits = getEffectiveStockMilli(item) / 1000;
         const reorderUnits = ((item.reorderMilli ?? item.reorderLevelMilli) || 0) / 1000;
         const unit = item.unit || 'pcs';
         const statusRaw = determineStockStatus(currentUnits, reorderUnits);
@@ -1642,7 +1657,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
           {/* 1. Mobile Cards View (Visible on mobile <= 768px when Cards view is selected) */}
           <div className={`inv-mobile-cards-wrap ${mobileTableView === 'cards' ? 'active' : ''}`}>
             {tableItems.map((item) => {
-              const currentUnits = item.currentStockMilli / 1000;
+              const currentUnits = getEffectiveStockMilli(item) / 1000;
               const reorderUnits = (item.reorderMilli || 0) / 1000;
               const unit = item.unit || 'pcs';
               const status = determineStockStatus(currentUnits, reorderUnits);
@@ -2014,7 +2029,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
                 </thead>
                 <tbody>
                   {tableItems.map((item) => {
-                    const currentUnits = item.currentStockMilli / 1000;
+                    const currentUnits = getEffectiveStockMilli(item) / 1000;
                     const reorderUnits = (item.reorderMilli || 0) / 1000;
                     const unit = item.unit || 'pcs';
                     const matchedGlobal = items?.find((it) => it.id === item.id);
