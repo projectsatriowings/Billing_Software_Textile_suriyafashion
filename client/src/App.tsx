@@ -3398,38 +3398,38 @@ export function App() {
 
   // Dynamically update website favicon and browser tab title to match store brand
   useEffect(() => {
-    // 1. Dynamic Favicon - force cache busting and eliminate any stale SVG links
-    const targetUrl = shop?.logoUrl || '/icon.png?v=20261123c';
+    // 1. Dynamic Favicon - always use Atriowing dark/light favicons
+    const appleTargetUrl = '/icon.png?v=20261212k';
 
-    // Remove any conflicting old icon tags (including stale SVG links)
-    try {
-      const existingIcons = document.querySelectorAll("link[rel*='icon'], link[type='image/svg+xml']");
-      existingIcons.forEach((el) => el.remove());
-    } catch { }
+    const applyFavicons = () => {
+      try {
+        const existingIcons = document.querySelectorAll("link[rel*='icon'], link[type='image/svg+xml']");
+        existingIcons.forEach((el) => el.remove());
+      } catch { }
 
-    const newFavicon = document.createElement('link');
-    newFavicon.id = 'app-favicon';
-    newFavicon.rel = 'icon';
-    newFavicon.type = 'image/png';
-    newFavicon.setAttribute('sizes', 'any');
-    newFavicon.href = targetUrl;
-    document.head.appendChild(newFavicon);
+      const isDark = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const activeFavicon = document.createElement('link');
+      activeFavicon.id = 'app-favicon';
+      activeFavicon.rel = 'icon';
+      activeFavicon.type = 'image/png';
+      activeFavicon.setAttribute('sizes', 'any');
+      activeFavicon.href = isDark ? '/favicon-dark.png?v=20261212k' : '/favicon-light.png?v=20261212k';
+      document.head.appendChild(activeFavicon);
 
-    const newShortcut = document.createElement('link');
-    newShortcut.rel = 'shortcut icon';
-    newShortcut.type = 'image/x-icon';
-    newShortcut.href = `/favicon.ico?v=20261123c`;
-    document.head.appendChild(newShortcut);
+      // 2. Apple Touch Icon (mobile homescreen)
+      let appleIcon = document.getElementById('app-apple-touch-icon') as HTMLLinkElement | null;
+      if (!appleIcon) {
+        appleIcon = document.createElement('link');
+        appleIcon.id = 'app-apple-touch-icon';
+        appleIcon.rel = 'apple-touch-icon';
+        document.head.appendChild(appleIcon);
+      }
+      appleIcon.href = appleTargetUrl;
+    };
 
-    // 2. Apple Touch Icon (mobile homescreen)
-    let appleIcon = document.getElementById('app-apple-touch-icon') as HTMLLinkElement | null;
-    if (!appleIcon) {
-      appleIcon = document.createElement('link');
-      appleIcon.id = 'app-apple-touch-icon';
-      appleIcon.rel = 'apple-touch-icon';
-      document.head.appendChild(appleIcon);
-    }
-    appleIcon.href = targetUrl;
+    applyFavicons();
+    const mql = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    mql?.addEventListener?.('change', applyFavicons);
 
     // 3. Dynamic Browser Tab Title
     if (shop?.name) {
@@ -3437,6 +3437,9 @@ export function App() {
     } else {
       document.title = 'Atriowing Billing Software';
     }
+    return () => {
+      mql?.removeEventListener?.('change', applyFavicons);
+    };
   }, [shop?.logoUrl, shop?.name]);
 
 
@@ -19925,10 +19928,10 @@ export function App() {
             onOpenSupplierInvoiceConverter={
               isModuleVisible('items.supplier_invoice_import')
                 ? () => {
-                    setShowBulkImportModal(false);
-                    setBulkImportInitialRows(null);
-                    setShowSupplierInvoiceConverter(true);
-                  }
+                  setShowBulkImportModal(false);
+                  setBulkImportInitialRows(null);
+                  setShowSupplierInvoiceConverter(true);
+                }
                 : undefined
             }
             onImportDone={() => {
@@ -24189,7 +24192,7 @@ export function App() {
                               <circle cx="12" cy="12" r="3.5" />
                               <path d="M6 12h.01M18 12h.01" />
                             </svg>
-                            Cash Tendered:
+                            Cash Received:
                           </span>
                           <strong className="mono">{formatRupees(checkoutSuccess.tender.cashReceivedMinor)}</strong>
                         </div>
