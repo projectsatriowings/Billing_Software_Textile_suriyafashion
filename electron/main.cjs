@@ -68,8 +68,8 @@ function getSavedServerUrl() {
       const data = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
       if (data && data.serverUrl) {
         const saved = String(data.serverUrl).trim();
-        // Auto-migrate any previously saved old domain URL to the new production domain
-        if (/^https?:\/\/billing\.atriowings\.in(\/|$)/i.test(saved)) {
+        // Auto-migrate any previously saved old or non-textile domain URL to the live textile production domain
+        if (/^https?:\/\/(billing|tbs|rbs)\.atriowings\.in(\/|$)/i.test(saved)) {
           saveServerUrl(LIVE_PRODUCTION_URL);
           return LIVE_PRODUCTION_URL;
         }
