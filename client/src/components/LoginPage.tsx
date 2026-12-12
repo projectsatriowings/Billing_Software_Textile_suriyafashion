@@ -256,11 +256,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       <div className="rl-card">
         {/* LEFT COLUMN: Admin Soft Plum Sign-In Form */}
         <div className="rl-left">
-          <div className="rl-brand" title="A2Z Billing">
-            <div className="rl-brand-icon">
-              <StoreLogoIcon size={17} />
-            </div>
-            <span className="rl-brand-name">A2Z Billing</span>
+          <div className="rl-brand" title="Atriowing Billing Software">
+            <img
+              src="/icon.png"
+              alt="Atriowing Billing Software"
+              style={{ width: '56px', height: '56px', objectFit: 'contain', flexShrink: 0 }}
+            />
+            <span className="rl-brand-name">Atriowing Billing Software</span>
           </div>
 
           <div className="rl-form-wrap">
@@ -361,14 +363,18 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           <div className="rl-quote-block">
             <span className="rl-quote-mark" aria-hidden="true">“</span>
             <p className="rl-quote-text">
-              Fast barcode POS billing, GST retail &amp; wholesale invoices, live multi-branch stock tracking, and effortless daily register closing—built for A2Z Billing.
+              Fast barcode POS billing, GST retail &amp; wholesale invoices, live multi-branch stock tracking, and effortless daily register closing—built for Atriowing Billing Software.
             </p>
             <span className="rl-quote-mark closing" aria-hidden="true">”</span>
 
             <div className="rl-author-row">
-              <div className="rl-author-avatar">A</div>
+              <img
+                src="/icon.png"
+                alt="Atriowing Billing Software"
+                style={{ width: '60px', height: '60px', objectFit: 'contain', flexShrink: 0 }}
+              />
               <div>
-                <div className="rl-author-name">A2Z Billing Software</div>
+                <div className="rl-author-name">Atriowing Billing Software</div>
                 <div className="rl-author-sub">POS Counter, GST Invoicing &amp; Inventory Hub</div>
               </div>
             </div>
@@ -543,13 +549,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
                 <img
                   src="/icon.png"
-                  alt="A2Z Billing Software"
+                  alt="Atriowing Billing Software"
                   style={{
-                    width: '46px',
-                    height: '46px',
-                    borderRadius: '12px',
-                    boxShadow: '0 4px 12px rgba(73, 54, 74, 0.25)',
+                    width: '80px',
+                    height: '80px',
                     objectFit: 'contain',
+                    flexShrink: 0,
                   }}
                 />
                 <div>
