@@ -37,31 +37,33 @@ type GroupingPreset = 'day' | 'week' | 'month';
 /** Indian number formatter with paise support */
 export function formatRupees(minor: number | undefined | null, includeDecimals = false): string {
   if (minor === undefined || minor === null || isNaN(minor)) return '₹0';
-  const val = minor / 100;
+  const sign = minor < 0 ? '-' : '';
+  const absVal = Math.abs(minor) / 100;
   if (includeDecimals) {
-    return '₹' + val.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return `${sign}₹${absVal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   }
-  return '₹' + Math.round(val).toLocaleString('en-IN');
+  return `${sign}₹${Math.round(absVal).toLocaleString('en-IN')}`;
 }
 
 /** Formatter for compact rupee numbers in charts & axis (e.g. ₹0, ₹5k, ₹50k, ₹1.2L, ₹1Cr) */
 function formatCompactRupees(minor: number): string {
   const r = minor / 100;
   if (r === 0) return '₹0';
+  const sign = r < 0 ? '-' : '';
   const absR = Math.abs(r);
   if (absR >= 10000000) {
-    const cr = r / 10000000;
-    return `₹${cr % 1 === 0 ? cr.toFixed(0) : cr.toFixed(1)}Cr`;
+    const cr = absR / 10000000;
+    return `${sign}₹${cr % 1 === 0 ? cr.toFixed(0) : cr.toFixed(1)}Cr`;
   }
   if (absR >= 100000) {
-    const l = r / 100000;
-    return `₹${l % 1 === 0 ? l.toFixed(0) : l.toFixed(1)}L`;
+    const l = absR / 100000;
+    return `${sign}₹${l % 1 === 0 ? l.toFixed(0) : l.toFixed(1)}L`;
   }
   if (absR >= 1000) {
-    const k = r / 1000;
-    return `₹${k % 1 === 0 ? k.toFixed(0) : k.toFixed(1)}k`;
+    const k = absR / 1000;
+    return `${sign}₹${k % 1 === 0 ? k.toFixed(0) : k.toFixed(1)}k`;
   }
-  return `₹${Math.round(r)}`;
+  return `${sign}₹${Math.round(absR)}`;
 }
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -1717,15 +1719,19 @@ export const SalesAnalysisView: React.FC<SalesAnalysisViewProps> = ({
       ['GST Collected', (data.summary.totalGstMinor / 100).toFixed(2), data.comparison ? (data.comparison.summary.totalGstMinor / 100).toFixed(2) : ''],
       [],
       ['DAYWISE SALES BREAKDOWN'],
-      ['Date', 'Bills', 'Net Sales (₹)', 'Returns (₹)', 'Discount (₹)', 'GST (₹)', 'Gross Profit (₹)', 'Margin %'],
+      ['Date', 'Bills', 'Net Sales (₹)', 'Returns (₹)', 'COGS (₹)', 'Discount (₹)', 'GST (₹)', 'Gross Profit (₹)', 'Original Profit (₹)', 'Returns Adj. (₹)', 'Adjusted Profit (₹)', 'Margin %'],
       ...data.daywise.map((d) => [
         d.date,
         d.billsCount,
         (d.netSalesMinor / 100).toFixed(2),
         (d.returnsMinor / 100).toFixed(2),
+        ((d.cogsMinor ?? 0) / 100).toFixed(2),
         (d.discountMinor / 100).toFixed(2),
         (d.gstMinor / 100).toFixed(2),
         (d.grossProfitMinor / 100).toFixed(2),
+        ((d.originalProfitMinor ?? d.grossProfitMinor) / 100).toFixed(2),
+        ((d.linkedReturnsMinor ?? 0) / 100).toFixed(2),
+        ((d.adjustedProfitMinor ?? d.grossProfitMinor) / 100).toFixed(2),
         `${d.marginPct}%`,
       ]),
     ];
@@ -1743,16 +1749,20 @@ export const SalesAnalysisView: React.FC<SalesAnalysisViewProps> = ({
   // Handle Export Daywise CSV
   const handleExportDaywiseCSV = () => {
     if (!data?.daywise) return;
-    const headers = ['Date', 'Bills', 'Gross Sales', 'Returns', 'Net Sales', 'Discount', 'GST', 'Gross Profit', 'Margin %'];
+    const headers = ['Date', 'Bills', 'Gross Sales', 'Returns', 'Net Sales', 'COGS', 'Discount', 'GST', 'Gross Profit', 'Original Profit', 'Returns Adj.', 'Adjusted Profit', 'Margin %'];
     const rows = data.daywise.map((d) => [
       d.date,
       d.billsCount,
       (d.grossSalesMinor / 100).toFixed(2),
       (d.returnsMinor / 100).toFixed(2),
       (d.netSalesMinor / 100).toFixed(2),
+      ((d.cogsMinor ?? 0) / 100).toFixed(2),
       (d.discountMinor / 100).toFixed(2),
       (d.gstMinor / 100).toFixed(2),
       (d.grossProfitMinor / 100).toFixed(2),
+      ((d.originalProfitMinor ?? d.grossProfitMinor) / 100).toFixed(2),
+      ((d.linkedReturnsMinor ?? 0) / 100).toFixed(2),
+      ((d.adjustedProfitMinor ?? d.grossProfitMinor) / 100).toFixed(2),
       `${d.marginPct}%`,
     ]);
 
@@ -2934,33 +2944,34 @@ export const SalesAnalysisView: React.FC<SalesAnalysisViewProps> = ({
                   <div className="daywise-m-spec-grid">
                     <div className="daywise-m-spec-item">
                       <span className="daywise-m-spec-label">Gross Profit</span>
-                      <span className="daywise-m-spec-val profit">{formatRupees(row.grossProfitMinor)}</span>
+                      <span className={`daywise-m-spec-val ${row.grossProfitMinor < 0 ? 'returns' : 'profit'}`}>
+                        {formatRupees(row.grossProfitMinor)}
+                      </span>
+                    </div>
+                    <div className="daywise-m-spec-item">
+                      <span className="daywise-m-spec-label">COGS</span>
+                      <span className="daywise-m-spec-val">{formatRupees(row.cogsMinor ?? 0)}</span>
+                    </div>
+                    <div className="daywise-m-spec-item">
+                      <span className="daywise-m-spec-label">Original / Adj.</span>
+                      <span className="daywise-m-spec-val">
+                        {formatRupees(row.originalProfitMinor ?? row.grossProfitMinor)} / {formatRupees(row.adjustedProfitMinor ?? row.grossProfitMinor)}
+                      </span>
+                    </div>
+                    <div className="daywise-m-spec-item">
+                      <span className="daywise-m-spec-label">Returns (Adj.)</span>
+                      <span className={`daywise-m-spec-val ${(row.returnsMinor > 0 || (row.linkedReturnsMinor ?? 0) < 0) ? 'returns' : ''}`}>
+                        {row.returnsMinor > 0 ? formatRupees(row.returnsMinor) : '₹0'}
+                        {(row.linkedReturnsMinor ?? 0) !== 0 ? ` (${formatRupees(row.linkedReturnsMinor)})` : ''}
+                      </span>
                     </div>
                     <div className="daywise-m-spec-item">
                       <span className="daywise-m-spec-label">Margin</span>
                       <span className="daywise-m-spec-val">{row.marginPct}%</span>
                     </div>
                     <div className="daywise-m-spec-item">
-                      <span className="daywise-m-spec-label">Returns</span>
-                      <span className={`daywise-m-spec-val ${row.returnsMinor > 0 ? 'returns' : ''}`}>
-                        {row.returnsMinor > 0 ? formatRupees(row.returnsMinor) : '₹0'}
-                      </span>
-                    </div>
-                    <div className="daywise-m-spec-item">
-                      <span className="daywise-m-spec-label">Discount</span>
-                      <span className="daywise-m-spec-val muted">
-                        {row.discountMinor > 0 ? formatRupees(row.discountMinor) : '₹0'}
-                      </span>
-                    </div>
-                    <div className="daywise-m-spec-item">
                       <span className="daywise-m-spec-label">GST Tax</span>
                       <span className="daywise-m-spec-val muted">{formatRupees(row.gstMinor)}</span>
-                    </div>
-                    <div className="daywise-m-spec-item">
-                      <span className="daywise-m-spec-label">Avg / Bill</span>
-                      <span className="daywise-m-spec-val">
-                        {row.billsCount > 0 ? formatRupees(Math.round(row.netSalesMinor / row.billsCount)) : '₹0'}
-                      </span>
                     </div>
                   </div>
 
@@ -3028,6 +3039,15 @@ export const SalesAnalysisView: React.FC<SalesAnalysisViewProps> = ({
                         <span className="th-sort-arrow">{sortAsc ? '↑' : '↓'}</span>
                       )}
                     </th>
+                    <th className="col-num">
+                      <span>ORIGINAL PROFIT</span>
+                    </th>
+                    <th className="col-num">
+                      <span>RETURNS ADJ.</span>
+                    </th>
+                    <th className="col-num">
+                      <span>ADJUSTED PROFIT</span>
+                    </th>
                     <th onClick={() => { setSortField('marginPct'); setSortAsc(!sortAsc); }} className="sortable-th col-num">
                       <span>MARGIN %</span>
                       {sortField === 'marginPct' && (
@@ -3048,7 +3068,7 @@ export const SalesAnalysisView: React.FC<SalesAnalysisViewProps> = ({
                     >
                       <td className="col-date-text col-sticky-date">{row.formattedDate}</td>
                       <td className="col-num mono">{row.billsCount}</td>
-                      <td className="col-num mono font-bold" style={{ color: '#3B1E36' }}>
+                      <td className={`col-num mono font-bold ${row.netSalesMinor < 0 ? 'text-red' : ''}`} style={row.netSalesMinor >= 0 ? { color: '#3B1E36' } : undefined}>
                         {formatRupees(row.netSalesMinor)}
                       </td>
                       <td className="col-num mono text-red">
@@ -3060,8 +3080,17 @@ export const SalesAnalysisView: React.FC<SalesAnalysisViewProps> = ({
                       <td className="col-num mono text-muted">
                         {formatRupees(row.gstMinor)}
                       </td>
-                      <td className="col-num mono text-emerald font-bold">
+                      <td className={`col-num mono font-bold ${row.grossProfitMinor < 0 ? 'text-red' : 'text-emerald'}`}>
                         {formatRupees(row.grossProfitMinor)}
+                      </td>
+                      <td className="col-num mono">
+                        {formatRupees(row.originalProfitMinor ?? row.grossProfitMinor)}
+                      </td>
+                      <td className={`col-num mono ${(row.linkedReturnsMinor ?? 0) < 0 ? 'text-red' : 'text-muted'}`}>
+                        {(row.linkedReturnsMinor ?? 0) !== 0 ? formatRupees(row.linkedReturnsMinor) : '₹0'}
+                      </td>
+                      <td className={`col-num mono font-bold ${(row.adjustedProfitMinor ?? row.grossProfitMinor) < 0 ? 'text-red' : 'text-emerald'}`}>
+                        {formatRupees(row.adjustedProfitMinor ?? row.grossProfitMinor)}
                       </td>
                       <td className="col-num mono">{row.marginPct}%</td>
                       <td className="col-num mono">
@@ -3081,7 +3110,7 @@ export const SalesAnalysisView: React.FC<SalesAnalysisViewProps> = ({
 
                   {sortedDaywiseRows.length === 0 && (
                     <tr>
-                      <td colSpan={9} className="table-empty-row">
+                      <td colSpan={12} className="table-empty-row">
                         No completed bills found in this period.
                       </td>
                     </tr>
@@ -3092,8 +3121,11 @@ export const SalesAnalysisView: React.FC<SalesAnalysisViewProps> = ({
 
             {/* Table Footer */}
             <div className="daywise-table-footer">
+              <div className="footer-left" style={{ fontSize: '0.78rem', fontWeight: 700, color: '#3B1E36' }}>
+                Daywise Sum: {formatRupees(data.daywise.reduce((s, d) => s + d.grossProfitMinor, 0))} · Adjusted Sum: {formatRupees(data.daywise.reduce((s, d) => s + (d.adjustedProfitMinor ?? d.grossProfitMinor), 0))}
+              </div>
               <div className="footer-right" style={{ marginLeft: 'auto' }}>
-                Net sales = bill totals − returns · excluding cancelled bills
+                Net Sales = Gross Sales − Returns · Gross Profit = Net Sales − COGS (Sales − Return Cost)
               </div>
             </div>
           </div>

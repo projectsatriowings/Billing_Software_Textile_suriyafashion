@@ -8,6 +8,27 @@ import { validatePhonePeCredentials } from '../services/phonepeService.ts';
 import { env } from '../env.ts';
 import { j } from '../db/index.ts';
 
+export type PosProvider = 'pine_labs' | 'paytm' | 'razorpay_pos' | 'mswipe' | 'other';
+export type PosConnectionType = 'wifi' | 'bluetooth' | 'usb' | 'standalone';
+
+export interface PosEdcConfig {
+  connected: boolean;
+  provider: PosProvider;
+  connection: PosConnectionType;
+  deviceName: string;
+  terminalId: string;
+  host: string;
+}
+
+export const DEFAULT_POS_CONFIG: PosEdcConfig = {
+  connected: false,
+  provider: 'pine_labs',
+  connection: 'wifi',
+  deviceName: 'Counter EDC #1',
+  terminalId: '',
+  host: '',
+};
+
 export interface PublicPaymentSettings {
   upiEnabled: boolean;
   qrType: 'static' | 'dynamic';
@@ -40,6 +61,7 @@ export interface PublicPaymentSettings {
   status: 'not_configured' | 'connected' | 'error';
   statusMessage: string | null;
   enabledMethods: string[];
+  pos?: PosEdcConfig;
 }
 
 export function registerPaymentSettings(r: Router) {

@@ -386,8 +386,8 @@ export function registerDashboard(r: Router) {
           `SELECT
               COALESCE(SUM(
                 CASE
-                  WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(it.cost_minor, 0)) / 1000
-                  WHEN i.kind = 'credit_note' THEN -((il.qty_milli * COALESCE(it.cost_minor, 0)) / 1000)
+                  WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000
+                  WHEN i.kind = 'credit_note' THEN -((il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000)
                   ELSE 0
                 END
               ), 0)::bigint AS cogs,
@@ -456,8 +456,8 @@ export function registerDashboard(r: Router) {
             EXTRACT(HOUR FROM (i.created_at AT TIME ZONE ?))::int AS hr,
             COALESCE(SUM(
               CASE
-                WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(it.cost_minor, 0)) / 1000
-                WHEN i.kind = 'credit_note' THEN -((il.qty_milli * COALESCE(it.cost_minor, 0)) / 1000)
+                WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000
+                WHEN i.kind = 'credit_note' THEN -((il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000)
                 ELSE 0
               END
             ), 0)::bigint AS cogs
@@ -512,8 +512,8 @@ export function registerDashboard(r: Router) {
             EXTRACT(HOUR FROM (i.created_at AT TIME ZONE ?))::int AS hr,
             COALESCE(SUM(
               CASE
-                WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(it.cost_minor, 0)) / 1000
-                WHEN i.kind = 'credit_note' THEN -((il.qty_milli * COALESCE(it.cost_minor, 0)) / 1000)
+                WHEN i.kind = 'sale' THEN (il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000
+                WHEN i.kind = 'credit_note' THEN -((il.qty_milli * COALESCE(NULLIF(il.cost_minor, 0), it.cost_minor, 0)) / 1000)
                 ELSE 0
               END
             ), 0)::bigint AS cogs
@@ -861,7 +861,7 @@ export function registerDashboard(r: Router) {
     // Note: ctx.db.one applies camelKeys, so we read both camelCase and snake_case
     const grossSalesMinor = Number(todaySalesRes?.grossSales ?? todaySalesRes?.gross_sales ?? 0);
     const returnsMinor = Number(todaySalesRes?.returnsTotal ?? todaySalesRes?.returns_total ?? 0);
-    const netSalesMinor = Math.max(0, grossSalesMinor - returnsMinor);
+    const netSalesMinor = grossSalesMinor - returnsMinor;
     const billsCount = Number(todaySalesRes?.billsCount ?? todaySalesRes?.bills_count ?? 0);
     const returnsCount = Number(todaySalesRes?.returnsCount ?? todaySalesRes?.returns_count ?? 0);
     const returnRatePct = grossSalesMinor > 0 ? Number(((returnsMinor / grossSalesMinor) * 100).toFixed(1)) : 0;
@@ -910,7 +910,7 @@ export function registerDashboard(r: Router) {
 
     if (isOwnerOrManager && cogsRes) {
       cogsMinor = Number(cogsRes?.cogs ?? 0);
-      grossProfitMinor = Math.max(0, netSalesMinor - cogsMinor);
+      grossProfitMinor = netSalesMinor - cogsMinor;
       marginPct = netSalesMinor > 0 ? Number(((grossProfitMinor / netSalesMinor) * 100).toFixed(1)) : 0;
       const missingLines = Number(cogsRes?.missingCostLines ?? cogsRes?.missing_cost_lines ?? 0);
       isCostEstimated = missingLines > 0;
@@ -923,9 +923,9 @@ export function registerDashboard(r: Router) {
     for (const r of todayHourlyRows) {
       const hr = Number(r.hr);
       const bills = Number(r.bills ?? 0);
-      const netSales = Math.max(0, Number(r.netSales ?? r.net_sales ?? 0));
+      const netSales = Number(r.netSales ?? r.net_sales ?? 0);
       const cogs = Number(r.cogs ?? 0);
-      const profit = Math.max(0, netSales - cogs);
+      const profit = netSales - cogs;
       todayHourMap.set(hr, { bills, netSales, profit });
     }
 
@@ -933,9 +933,9 @@ export function registerDashboard(r: Router) {
     for (const r of compHourlyRows) {
       const hr = Number(r.hr);
       const bills = Number(r.bills ?? 0);
-      const netSales = Math.max(0, Number(r.netSales ?? r.net_sales ?? 0));
+      const netSales = Number(r.netSales ?? r.net_sales ?? 0);
       const cogs = Number(r.cogs ?? 0);
-      const profit = Math.max(0, netSales - cogs);
+      const profit = netSales - cogs;
       compHourMap.set(hr, { bills, netSales, profit });
     }
 

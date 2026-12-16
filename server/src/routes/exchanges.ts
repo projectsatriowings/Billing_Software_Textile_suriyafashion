@@ -138,6 +138,7 @@ export function registerExchanges(r: Router) {
         preparedReturnLines.push({
           origLineId: origL.id,
           itemId: origItemId || null,
+          variantId: (origL.variantId ?? origL.variant_id) || null,
           name: origL.name,
           hsn: origL.hsn,
           unit: origL.unit,
@@ -343,10 +344,14 @@ export function registerExchanges(r: Router) {
         const cl = calcReturnResult.lines[i];
         const lineId = newId('inl');
         const origL = origLineMap.get(cl.origLineId);
-        let costMinor = Number(origL?.cost_minor || 0);
+        let costMinor = Number(origL?.costMinor ?? origL?.cost_minor ?? 0);
+        if (!costMinor && cl.variantId) {
+          const varCost = await q.one<any>('SELECT cost_minor FROM variants WHERE id = ? AND tenant_id = ?', [cl.variantId, tenantId]);
+          costMinor = Number(varCost?.costMinor ?? varCost?.cost_minor ?? 0);
+        }
         if (!costMinor && cl.itemId) {
           const itemCost = await q.one<any>('SELECT cost_minor FROM items WHERE id = ?', [cl.itemId]);
-          costMinor = Number(itemCost?.cost_minor || 0);
+          costMinor = Number(itemCost?.costMinor ?? itemCost?.cost_minor ?? 0);
         }
 
         await q.exec(
@@ -354,8 +359,8 @@ export function registerExchanges(r: Router) {
             id, tenant_id, branch_id, invoice_id, pos, item_id, name, hsn, unit,
             qty_milli, price_minor, discount_minor, tax_rate_bp, inclusive,
             taxable_minor, cgst_minor, sgst_minor, igst_minor, total_minor,
-            reason, restock, orig_line_id, item_condition, cost_minor
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            reason, restock, orig_line_id, variant_id, item_condition, cost_minor
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             lineId,
             tenantId,
@@ -378,6 +383,7 @@ export function registerExchanges(r: Router) {
             cl.reason,
             cl.restock,
             cl.origLineId,
+            cl.variantId || null,
             cl.condition,
             costMinor,
           ],
@@ -387,16 +393,17 @@ export function registerExchanges(r: Router) {
           const isDamagedOrDefective = cl.condition === 'damaged' || cl.condition === 'defective' || !cl.restock;
 
           if (!isDamagedOrDefective) {
-            // Resellable: Inward to sellable stock
+            // Resellable: Inward to sellable stock and restore variant stock if applicable
             await q.exec(
               `INSERT INTO stock_moves (
-                id, tenant_id, branch_id, item_id, location, qty_milli, kind, ref_type, ref_id, user_id, reason, created_at
-              ) VALUES (?, ?, ?, ?, ?, ?, 'return', 'exchange', ?, ?, ?, NOW())`,
+                id, tenant_id, branch_id, item_id, variant_id, location, qty_milli, kind, ref_type, ref_id, user_id, reason, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, 'return', 'exchange', ?, ?, ?, NOW())`,
               [
                 newId('sm'),
                 tenantId,
                 branchId,
                 cl.itemId,
+                cl.variantId || null,
                 branchCode,
                 cl.returnQtyMilli,
                 savedCnId,
@@ -404,6 +411,12 @@ export function registerExchanges(r: Router) {
                 `Exchange Return [resellable] - Ref: ${exchangeId}`,
               ],
             );
+            if (cl.variantId) {
+              await q.exec(
+                `UPDATE variants SET stock_milli = stock_milli + ?, updated_at = now() WHERE id = ? AND tenant_id = ?`,
+                [cl.returnQtyMilli, cl.variantId, tenantId],
+              );
+            }
           } else {
             // Damaged / Defective customer return via Exchange:
             // AUTOMATICALLY insert into damaged_stock!
@@ -536,9 +549,13 @@ export function registerExchanges(r: Router) {
         const lineId = newId('inl');
         const origReqLine = formattedNewLines[i];
         let costMinor = 0;
-        if (origReqLine.itemId) {
+        if (origReqLine.variantId) {
+          const varCost = await q.one<any>('SELECT cost_minor FROM variants WHERE id = ? AND tenant_id = ?', [origReqLine.variantId, tenantId]);
+          costMinor = Number(varCost?.costMinor ?? varCost?.cost_minor ?? 0);
+        }
+        if (!costMinor && origReqLine.itemId) {
           const itemCost = await q.one<any>('SELECT cost_minor FROM items WHERE id = ?', [origReqLine.itemId]);
-          costMinor = Number(itemCost?.cost_minor || 0);
+          costMinor = Number(itemCost?.costMinor ?? itemCost?.cost_minor ?? 0);
         }
 
         await q.exec(
@@ -731,6 +748,10 @@ export function registerExchanges(r: Router) {
     return {
       success: true,
       exchangeId,
+      creditNoteId: savedCnId,
+      creditNoteNumber: savedCnNumber,
+      newInvoiceId: savedSaleId,
+      newInvoiceNumber: savedSaleNumber,
       returnTotalMinor,
       newPurchaseMinor: newTotalMinor,
       creditNote: {
@@ -783,12 +804,26 @@ export function registerExchanges(r: Router) {
     const payments = invSale ? await ctx.db.query<any>('SELECT * FROM payments WHERE invoice_id = ?', [invSale.id]) : [];
     const refunds = invCn ? await ctx.db.query<any>('SELECT * FROM refund_transactions WHERE credit_note_id = ?', [invCn.id]) : [];
 
-    const returnTotal = invCn ? Number(invCn.total_minor || 0) : 0;
-    const saleTotal = invSale ? Number(invSale.total_minor || 0) : 0;
-    const adjusted = invSale ? Number(invSale.exchange_adjusted_minor || 0) : Math.min(returnTotal, saleTotal);
+    const origInvId = invCn?.linkedInvoiceId ?? invCn?.linked_invoice_id ?? null;
+    const origInv = origInvId ? await ctx.db.one<any>('SELECT id, number, bdate FROM invoices WHERE id = ?', [origInvId]) : null;
+
+    const returnTotal = invCn ? Number(invCn.totalMinor ?? invCn.total_minor ?? 0) : 0;
+    const saleTotal = invSale ? Number(invSale.totalMinor ?? invSale.total_minor ?? 0) : 0;
+    const adjusted = invSale
+      ? Number(invSale.exchangeAdjustedMinor ?? invSale.exchange_adjusted_minor ?? Math.min(returnTotal, saleTotal))
+      : Math.min(returnTotal, saleTotal);
     const payable = Math.max(0, saleTotal - returnTotal);
     const refundable = Math.max(0, returnTotal - saleTotal);
-    const printDate = invSale?.bdate || new Date().toISOString().slice(0, 10);
+    const printDate = invSale?.bdate || invCn?.bdate || new Date().toISOString().slice(0, 10);
+    const custName = invSale?.customerName ?? invSale?.customer_name ?? invCn?.customerName ?? invCn?.customer_name ?? '';
+    const custPhone = invSale?.customerPhone ?? invSale?.customer_phone ?? invCn?.customerPhone ?? invCn?.customer_phone ?? '';
+    const cnRefundMode = invCn?.refundMode ?? invCn?.refund_mode ?? refunds[0]?.method ?? 'CASH';
+    const paymentMethodLabel = payments[0]?.method ? String(payments[0].method).toUpperCase() : 'EXCHANGE';
+
+    const formatQtyClean = (qMilli: unknown) => {
+      const val = Number(qMilli ?? 0) / 1000;
+      return Number.isFinite(val) ? (Number.isInteger(val) ? String(val) : val.toFixed(3).replace(/\.?0+$/, '')) : '0';
+    };
 
     const html = `<!DOCTYPE html>
 <html lang="en">
@@ -835,11 +870,12 @@ export function registerExchanges(r: Router) {
         <td><strong>Credit Note:</strong> ${invCn?.number || '—'}</td>
         <td class="text-right"><strong>New Bill:</strong> ${invSale?.number || '—'}</td>
       </tr>
-      ${invSale?.customer_name ? `<tr><td colspan="2"><strong>Customer:</strong> ${invSale.customer_name} ${invSale.customer_phone ? '(' + invSale.customer_phone + ')' : ''}</td></tr>` : ''}
+      ${origInv?.number ? `<tr><td colspan="2"><strong>Original Bill:</strong> ${origInv.number}${origInv.bdate ? ` (${origInv.bdate})` : ''}</td></tr>` : ''}
+      ${custName ? `<tr><td colspan="2"><strong>Customer:</strong> ${custName} ${custPhone ? '(' + custPhone + ')' : ''}</td></tr>` : ''}
     </table>
 
     <!-- 1. Old Items Returned -->
-    <div class="sec-title" style="color: #dc2626;">◄ Returned Products (${cnLines.length} items)</div>
+    <div class="sec-title" style="color: #dc2626;">◄ Returned Products (${cnLines.length} ${cnLines.length === 1 ? 'item' : 'items'})</div>
     <table class="items-table">
       <thead>
         <tr>
@@ -854,18 +890,18 @@ export function registerExchanges(r: Router) {
           <tr>
             <td>
               <div><strong>${l.name}</strong></div>
-              <div><span class="condition-tag">${l.item_condition || 'resellable'}</span> <span style="font-size: 0.72rem; color: #64748b;">${l.reason || ''}</span></div>
+              <div><span class="condition-tag">${(l.itemCondition ?? l.item_condition) || 'resellable'}</span> <span style="font-size: 0.72rem; color: #64748b;">${l.reason || ''}</span></div>
             </td>
-            <td>${l.qty_milli / 1000}</td>
-            <td>${fmtMoney(l.price_minor)}</td>
-            <td class="text-right" style="color: #dc2626; font-weight: 700;">-${fmtMoney(l.total_minor)}</td>
+            <td>${formatQtyClean(l.qtyMilli ?? l.qty_milli)}</td>
+            <td>${fmtMoney(Number(l.priceMinor ?? l.price_minor ?? 0))}</td>
+            <td class="text-right" style="color: #dc2626; font-weight: 700;">-${fmtMoney(Number(l.totalMinor ?? l.total_minor ?? 0))}</td>
           </tr>
         `).join('')}
       </tbody>
     </table>
 
     <!-- 2. New Items Purchased -->
-    <div class="sec-title" style="color: #16a34a;">► New Purchased Products (${saleLines.length} items)</div>
+    <div class="sec-title" style="color: #16a34a;">► New Purchased Products (${saleLines.length} ${saleLines.length === 1 ? 'item' : 'items'})</div>
     <table class="items-table">
       <thead>
         <tr>
@@ -879,9 +915,9 @@ export function registerExchanges(r: Router) {
         ${saleLines.map((l: any) => `
           <tr>
             <td><strong>${l.name}</strong></td>
-            <td>${l.qty_milli / 1000}</td>
-            <td>${fmtMoney(l.price_minor)}</td>
-            <td class="text-right" style="font-weight: 700;">${fmtMoney(l.total_minor)}</td>
+            <td>${formatQtyClean(l.qtyMilli ?? l.qty_milli)}</td>
+            <td>${fmtMoney(Number(l.priceMinor ?? l.price_minor ?? 0))}</td>
+            <td class="text-right" style="font-weight: 700;">${fmtMoney(Number(l.totalMinor ?? l.total_minor ?? 0))}</td>
           </tr>
         `).join('')}
       </tbody>
@@ -894,11 +930,11 @@ export function registerExchanges(r: Router) {
         <td class="text-right font-bold">${fmtMoney(saleTotal)}</td>
       </tr>
       <tr>
-        <td style="color: #dc2626;">Less Return Credit:</td>
+        <td style="color: #dc2626;">Less Return Credit (${invCn?.number || 'CN'}):</td>
         <td class="text-right" style="color: #dc2626; font-weight: 700;">-${fmtMoney(returnTotal)}</td>
       </tr>
       <tr>
-        <td>Return Adjustment Applied:</td>
+        <td>Credit Adjusted to New Bill (${invSale?.number || 'Bill'}):</td>
         <td class="text-right">${fmtMoney(adjusted)}</td>
       </tr>
       ${payable > 0 ? `
@@ -908,17 +944,17 @@ export function registerExchanges(r: Router) {
         </tr>
         <tr>
           <td><small>Payment Mode:</small></td>
-          <td class="text-right"><small>${payments[0]?.method?.toUpperCase() || 'CASH'}</small></td>
+          <td class="text-right"><small>${String(paymentMethodLabel).toUpperCase()}</small></td>
         </tr>
       ` : ''}
       ${refundable > 0 ? `
-        <tr class="grand-row" style="color: #2563eb;">
-          <td><strong>Refunded to Customer:</strong></td>
-          <td class="text-right"><strong>${fmtMoney(refundable)}</strong></td>
+        <tr class="grand-row" style="color: #dc2626;">
+          <td><strong>Refund Paid to Customer:</strong></td>
+          <td class="text-right"><strong>-${fmtMoney(refundable)}</strong></td>
         </tr>
         <tr>
           <td><small>Refund Method:</small></td>
-          <td class="text-right"><small>${invCn?.refund_mode?.toUpperCase() || refunds[0]?.method?.toUpperCase() || 'CASH'}</small></td>
+          <td class="text-right"><small>${String(cnRefundMode).toUpperCase()}</small></td>
         </tr>
       ` : ''}
       ${payable === 0 && refundable === 0 ? `

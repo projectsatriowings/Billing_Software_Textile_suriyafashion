@@ -17,61 +17,54 @@ import {
   CheckCircle2,
   Printer,
   Download,
+  ChevronDown,
+  Building2,
+  MapPin,
+  Share2,
+  BookOpen,
 } from 'lucide-react';
-import type { User, Shop, Item, Party, Branch, WholesaleCustomer } from '../../api';
-import { api, downloadInvoicePdf, triggerBlobDownload, fetchWholesaleCustomers, createWholesaleCustomer } from '../../api';
+import type { User, Shop, Item, Branch, WholesaleCustomer } from '../../api';
+import {
+  api,
+  fetchWholesaleCustomers,
+  createWholesaleCustomer,
+  createWholesaleInvoice,
+  downloadWholesaleInvoicePdf,
+  trackWholesaleWhatsapp,
+  triggerBlobDownload,
+} from '../../api';
 import { BranchContext } from '../../contexts/BranchContext';
-import { moneyInWords } from '../../../../shared/money.ts';
 import { STATES } from '../../../../shared/states.ts';
 import { DEFAULT_INVOICE_PROFILES } from '../../../../shared/types.ts';
+import {
+  calculateWholesaleCart,
+  detectInterstate,
+  formatINR,
+  toMilli,
+  toPaise,
+  type WholesaleCartLine,
+} from './wholesaleCalculations.ts';
 
 export function formatStockUnit(qty: number, rawUnit?: string | null): string {
   const u = (rawUnit || 'pcs').trim();
   if (!u) return 'Pcs';
   const lower = u.toLowerCase();
 
-  if (lower === 'pcs' || lower === 'piece' || lower === 'pieces' || lower === 'pc') {
-    return qty === 1 ? 'Pc' : 'Pcs';
-  }
-  if (lower === 'bag' || lower === 'bags') {
-    return qty === 1 ? 'Bag' : 'Bags';
-  }
-  if (lower === 'pouch' || lower === 'pouches') {
-    return qty === 1 ? 'Pouch' : 'Pouches';
-  }
-  if (lower === 'box' || lower === 'boxes') {
-    return qty === 1 ? 'Box' : 'Boxes';
-  }
-  if (lower === 'pack' || lower === 'packs') {
-    return qty === 1 ? 'Pack' : 'Packs';
-  }
-  if (lower === 'bottle' || lower === 'bottles') {
-    return qty === 1 ? 'Bottle' : 'Bottles';
-  }
-  if (lower === 'can' || lower === 'cans') {
-    return qty === 1 ? 'Can' : 'Cans';
-  }
-  if (lower === 'kg' || lower === 'kgs' || lower === 'kilogram' || lower === 'kilograms') {
-    return 'Kg';
-  }
-  if (lower === 'gm' || lower === 'gms' || lower === 'gram' || lower === 'grams') {
-    return 'Gm';
-  }
-  if (lower === 'ltr' || lower === 'liter' || lower === 'litre' || lower === 'litres' || lower === 'liters') {
-    return 'Ltr';
-  }
-  if (lower === 'ml' || lower === 'mls') {
-    return 'Ml';
-  }
-  if (lower === 'mtr' || lower === 'meter' || lower === 'meters' || lower === 'metre' || lower === 'metres') {
-    return 'Mtr';
-  }
+  if (lower === 'pcs' || lower === 'piece' || lower === 'pieces' || lower === 'pc') return qty === 1 ? 'Pc' : 'Pcs';
+  if (lower === 'bag' || lower === 'bags') return qty === 1 ? 'Bag' : 'Bags';
+  if (lower === 'pouch' || lower === 'pouches') return qty === 1 ? 'Pouch' : 'Pouches';
+  if (lower === 'box' || lower === 'boxes') return qty === 1 ? 'Box' : 'Boxes';
+  if (lower === 'pack' || lower === 'packs') return qty === 1 ? 'Pack' : 'Packs';
+  if (lower === 'bottle' || lower === 'bottles') return qty === 1 ? 'Bottle' : 'Bottles';
+  if (lower === 'can' || lower === 'cans') return qty === 1 ? 'Can' : 'Cans';
+  if (lower === 'kg' || lower === 'kgs' || lower === 'kilogram' || lower === 'kilograms') return 'Kg';
+  if (lower === 'gm' || lower === 'gms' || lower === 'gram' || lower === 'grams') return 'Gm';
+  if (lower === 'ltr' || lower === 'liter' || lower === 'litre' || lower === 'litres' || lower === 'liters') return 'Ltr';
+  if (lower === 'ml' || lower === 'mls') return 'Ml';
+  if (lower === 'mtr' || lower === 'meter' || lower === 'meters' || lower === 'metre' || lower === 'metres') return 'Mtr';
 
-  // Capitalize first letter
   const capitalized = u.charAt(0).toUpperCase() + u.slice(1);
-  if (qty !== 1 && !capitalized.endsWith('s')) {
-    return `${capitalized}s`;
-  }
+  if (qty !== 1 && !capitalized.endsWith('s')) return `${capitalized}s`;
   return capitalized;
 }
 
@@ -84,17 +77,16 @@ export interface WholesaleBillingViewProps {
   onRefreshData?: () => Promise<void> | void;
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
   onNavigateToSettings?: () => void;
+  onNavigateToInvoices?: () => void;
 }
 
-interface CartLine {
-  item: Item;
-  qty: number; // e.g. 10 bags, 50 pcs
-  rateRupees: number; // Wholesale selling price in ₹
-  discountRupees: number; // Line discount in ₹
-  hsn: string;
-  gstRateBp: number; // e.g. 500 = 5%
-  unit: string;
-}
+const GST_OPTIONS = [
+  { label: '0%', bp: 0 },
+  { label: '5%', bp: 500 },
+  { label: '12%', bp: 1200 },
+  { label: '18%', bp: 1800 },
+  { label: '28%', bp: 2800 },
+];
 
 export function WholesaleBillingView({
   user,
@@ -104,21 +96,16 @@ export function WholesaleBillingView({
   selectedBranch,
   onRefreshData,
   showToast,
-  onNavigateToSettings,
+  onNavigateToInvoices,
 }: WholesaleBillingViewProps) {
-  // Profiles
   const profiles = shop?.invoiceProfiles || DEFAULT_INVOICE_PROFILES;
   const wholesaleProfile = profiles.wholesale;
 
-  // Branch context & active branch resolution
   const branchCtx = useContext(BranchContext);
   const isSuperAdmin = Boolean(
     user && (user.role === 'owner' || user.role === 'admin' || String(user.role).toUpperCase() === 'SUPER_ADMIN')
   );
 
-  // Active branch:
-  // 1. If Store Manager (non-Super Admin): strictly their assigned branch
-  // 2. If Super Admin: the selected branch from BranchContext or prop, or fallback to first branch if 'all'
   const activeBranchObj = useMemo(() => {
     if (!isSuperAdmin) {
       const managerBranch = user.branchId || user.assignedLocation;
@@ -128,7 +115,6 @@ export function WholesaleBillingView({
         ) || branches[0] || null
       );
     }
-
     const currentScope = branchCtx?.selectedBranch || selectedBranch || '';
     const isAll = !currentScope || currentScope.toLowerCase() === 'all';
     if (!isAll) {
@@ -137,23 +123,17 @@ export function WholesaleBillingView({
       );
       if (match) return match;
     }
-
     return branchCtx?.activeBranch || branches[0] || null;
   }, [branches, selectedBranch, user, isSuperAdmin, branchCtx?.selectedBranch, branchCtx?.activeBranch]);
 
-  // Branch-specific live stock map: { [itemId: string]: number (units) }
   const [branchStockMap, setBranchStockMap] = useState<Record<string, number>>({});
-  const [, setIsLoadingStock] = useState<boolean>(false);
-
-  // Branch-specific product catalog: loaded for the currently selected branch
   const [catalogItems, setCatalogItems] = useState<Item[]>([]);
-  const [, setIsLoadingCatalog] = useState<boolean>(false);
+  const [isLoadingStock, setIsLoadingStock] = useState(false);
 
   const fetchBranchCatalog = useCallback(async () => {
     const branchIdToQuery = activeBranchObj?.id;
     if (!branchIdToQuery) return;
     try {
-      setIsLoadingCatalog(true);
       const res = await api<{ items: Item[] }>(
         `/api/items?includeInactive=0&branchId=${encodeURIComponent(branchIdToQuery)}&limit=500`
       );
@@ -162,8 +142,6 @@ export function WholesaleBillingView({
       }
     } catch (err) {
       console.error('[WholesaleBilling] Failed to fetch branch catalog:', err);
-    } finally {
-      setIsLoadingCatalog(false);
     }
   }, [activeBranchObj?.id]);
 
@@ -185,28 +163,22 @@ export function WholesaleBillingView({
     }
   }, [activeBranchObj?.id]);
 
-  // Load branch catalog and stock on mount, on branch change, or on global branch_scope_changed event
   useEffect(() => {
     fetchBranchCatalog();
     fetchBranchStock();
-
-    const handleScopeChange = () => {
+    const onScopeChange = () => {
       fetchBranchCatalog();
       fetchBranchStock();
     };
-    window.addEventListener('branch_scope_changed', handleScopeChange);
-    return () => {
-      window.removeEventListener('branch_scope_changed', handleScopeChange);
-    };
+    window.addEventListener('branch_scope_changed', onScopeChange);
+    return () => window.removeEventListener('branch_scope_changed', onScopeChange);
   }, [fetchBranchCatalog, fetchBranchStock]);
 
-  // Refresh branch catalog and stock when items prop reloads (e.g. after purchases, transfers, or adjustments)
   useEffect(() => {
     fetchBranchCatalog();
     fetchBranchStock();
   }, [fetchBranchCatalog, fetchBranchStock, branchCtx?.branchVersion, items]);
 
-  // Effective catalog: strictly scoped to the active branch (returns full catalog, never sliced)
   const effectiveCatalog = useMemo(() => {
     if (catalogItems.length > 0) return catalogItems;
     if (!activeBranchObj) return [];
@@ -216,26 +188,24 @@ export function WholesaleBillingView({
       return (
         itBranch === activeBranchObj.id ||
         itBranch === activeBranchObj.code ||
-        (activeBranchObj.code && String(itBranch).toUpperCase() === activeBranchObj.code.toUpperCase()) ||
-        String(itBranch).toUpperCase() === String(activeBranchObj.id).toUpperCase()
+        (activeBranchObj.code && String(itBranch).toUpperCase() === activeBranchObj.code.toUpperCase())
       );
     });
   }, [catalogItems, items, activeBranchObj]);
 
-  // Dedicated Wholesale Customers state (exclusively from wholesale_customers table)
+  // Wholesale Buyers
   const [wholesaleCustomers, setWholesaleCustomers] = useState<WholesaleCustomer[]>([]);
-  const [isLoadingWholesaleCustomers, setIsLoadingWholesaleCustomers] = useState(false);
+  const [isLoadingCustomers, setIsLoadingCustomers] = useState(false);
 
   const loadWholesaleCustomers = useCallback(async () => {
-    setIsLoadingWholesaleCustomers(true);
+    setIsLoadingCustomers(true);
     try {
       const res = await fetchWholesaleCustomers();
       setWholesaleCustomers(res.customers || []);
     } catch (err: any) {
-      console.error('Failed to load wholesale customers:', err);
       showToast(err.message || 'Failed to load wholesale customers', 'error');
     } finally {
-      setIsLoadingWholesaleCustomers(false);
+      setIsLoadingCustomers(false);
     }
   }, [showToast]);
 
@@ -243,7 +213,6 @@ export function WholesaleBillingView({
     loadWholesaleCustomers();
   }, [loadWholesaleCustomers]);
 
-  // Selected Customer State
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(() => {
     try {
       return localStorage.getItem('wholesale_selected_customer_id') || '';
@@ -254,54 +223,64 @@ export function WholesaleBillingView({
 
   useEffect(() => {
     try {
-      if (selectedCustomerId) {
-        localStorage.setItem('wholesale_selected_customer_id', selectedCustomerId);
-      } else {
-        localStorage.removeItem('wholesale_selected_customer_id');
-      }
-    } catch { }
+      if (selectedCustomerId) localStorage.setItem('wholesale_selected_customer_id', selectedCustomerId);
+      else localStorage.removeItem('wholesale_selected_customer_id');
+    } catch {}
   }, [selectedCustomerId]);
-  const [customerSearchQuery, setCustomerSearchQuery] = useState('');
-  const [isCustomerDropdownOpen, setIsCustomerDropdownOpen] = useState(false);
 
-  const selectedCustomer = useMemo(() => {
-    return wholesaleCustomers.find((p) => p.id === selectedCustomerId) || null;
-  }, [wholesaleCustomers, selectedCustomerId]);
-
-  const displayedWholesaleCustomers = useMemo(() => {
-    if (!customerSearchQuery.trim()) return wholesaleCustomers;
-    const q = customerSearchQuery.trim().toLowerCase();
-    return wholesaleCustomers.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        (c.companyName && c.companyName.toLowerCase().includes(q)) ||
-        (c.phone && c.phone.includes(q)) ||
-        (c.gstin && c.gstin.toLowerCase().includes(q))
-    );
-  }, [wholesaleCustomers, customerSearchQuery]);
-
-  // Shipping address override for this order
-  const [shippingAddress, setShippingAddress] = useState('');
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [comboboxOpen, setComboboxOpen] = useState(false);
+  const comboboxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (comboboxRef.current && !comboboxRef.current.contains(e.target as Node)) {
+        setComboboxOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  const selectedCustomer = useMemo(
+    () => wholesaleCustomers.find((c) => c.id === selectedCustomerId) || null,
+    [wholesaleCustomers, selectedCustomerId]
+  );
+
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    if (!q) return wholesaleCustomers;
+    return wholesaleCustomers.filter((c) => {
+      const company = (c.companyName || '').toLowerCase();
+      const name = (c.name || '').toLowerCase();
+      const contact = (c.contactPerson || '').toLowerCase();
+      const phone = (c.phone || '').toLowerCase();
+      const gstin = (c.gstin || '').toLowerCase();
+      return name.includes(q) || company.includes(q) || contact.includes(q) || phone.includes(q) || gstin.includes(q);
+    });
+  }, [wholesaleCustomers, customerSearch]);
+
+  const [shippingAddress, setShippingAddress] = useState('');
+  useEffect(() => {
     if (selectedCustomer) {
-      setShippingAddress(selectedCustomer.shippingAddress || selectedCustomer.billingAddress || selectedCustomer.address || '');
+      setShippingAddress(
+        selectedCustomer.shippingAddress || selectedCustomer.billingAddress || selectedCustomer.address || ''
+      );
     } else {
       setShippingAddress('');
     }
   }, [selectedCustomer]);
 
-  // Customer state detection for GST
+  // Shop & Buyer State Code / Place of Supply
+  const activeShopGstin = (wholesaleProfile?.gstin || shop?.gstin || '').trim().toUpperCase();
+  const shopFallbackState = String(wholesaleProfile?.stateCode || (shop as any)?.stateCode || (shop as any)?.state_code || '33').padStart(2, '0');
+
   const customerStateCode = useMemo(() => {
-    if (selectedCustomer?.gstin) {
-      const clean = selectedCustomer.gstin.trim().toUpperCase();
-      if (clean.length >= 2) return clean.slice(0, 2);
+    if (selectedCustomer?.gstin && selectedCustomer.gstin.trim().length >= 2) {
+      return selectedCustomer.gstin.trim().toUpperCase().slice(0, 2);
     }
     if (selectedCustomer?.stateCode) {
       return String(selectedCustomer.stateCode).padStart(2, '0');
-    }
-    if ((selectedCustomer as any)?.state_code) {
-      return String((selectedCustomer as any).state_code).padStart(2, '0');
     }
     return null;
   }, [selectedCustomer]);
@@ -311,171 +290,106 @@ export function WholesaleBillingView({
     return STATES.find((s) => s.code === customerStateCode)?.name || '';
   }, [customerStateCode]);
 
-  const shopStateCode = useMemo(() => {
-    if (wholesaleProfile?.gstin && wholesaleProfile.gstin.length >= 2) {
-      return wholesaleProfile.gstin.slice(0, 2);
-    }
-    if (shop?.gstin && shop.gstin.length >= 2) {
-      return shop.gstin.slice(0, 2);
-    }
-    return '33'; // Default TN
-  }, [wholesaleProfile?.gstin, shop?.gstin]);
+  const isInterstate = useMemo(
+    () => detectInterstate(activeShopGstin, selectedCustomer?.gstin, customerStateCode, shopFallbackState),
+    [activeShopGstin, selectedCustomer?.gstin, customerStateCode, shopFallbackState]
+  );
 
-  const isInterstate = useMemo(() => {
-    if (!customerStateCode) return false;
-    return customerStateCode !== shopStateCode;
-  }, [customerStateCode, shopStateCode]);
-
-  // Cart Lines State
-  const [cart, setCart] = useState<CartLine[]>(() => {
+  // Cart State
+  const [cart, setCart] = useState<WholesaleCartLine[]>(() => {
     try {
-      const saved = localStorage.getItem('wholesale_active_cart');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
+      const raw = localStorage.getItem('wholesale_active_cart_v2');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
       }
-    } catch { }
+    } catch {}
     return [];
   });
 
   useEffect(() => {
     try {
-      if (cart.length > 0) {
-        localStorage.setItem('wholesale_active_cart', JSON.stringify(cart));
-      } else {
-        localStorage.removeItem('wholesale_active_cart');
-      }
-    } catch { }
+      if (cart.length > 0) localStorage.setItem('wholesale_active_cart_v2', JSON.stringify(cart));
+      else localStorage.removeItem('wholesale_active_cart_v2');
+    } catch {}
   }, [cart]);
 
-  // Synchronize cart item data with fresh `items` list when loaded from backend
-  useEffect(() => {
-    if (items.length === 0 || cart.length === 0) return;
-    setCart((prev) => {
-      let changed = false;
-      const updated = prev.map((line) => {
-        const freshItem = items.find((i) => i.id === line.item.id);
-        if (freshItem && freshItem.currentStockMilli !== line.item.currentStockMilli) {
-          changed = true;
-          return { ...line, item: freshItem };
-        }
-        return line;
-      });
-      return changed ? updated : prev;
-    });
-  }, [items]);
+  const getLiveStockForItem = useCallback(
+    (item: Item): number => {
+      if (item.trackStock === false) return 999999;
+      if (branchStockMap[item.id] !== undefined) return branchStockMap[item.id];
+      return Math.max(0, Number(item.currentStockMilli ?? 0) / 1000);
+    },
+    [branchStockMap]
+  );
 
-  // Product Search State
+  useEffect(() => {
+    if (cart.length === 0) return;
+    setCart((prev) =>
+      prev.map((line) => {
+        const found = effectiveCatalog.find((i) => i.id === line.itemId) || items.find((i) => i.id === line.itemId);
+        if (!found) return line;
+        const freshMax = getLiveStockForItem(found);
+        return freshMax !== line.maxStock ? { ...line, maxStock: freshMax } : line;
+      })
+    );
+  }, [branchStockMap, effectiveCatalog, items, getLiveStockForItem]);
+
+  // Product Search & Catalog Picker Modal
   const [productSearch, setProductSearch] = useState('');
   const [isProductPickerOpen, setIsProductPickerOpen] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement>(null);
 
-  // Payment Breakdown State
-  const [paymentMode, setPaymentMode] = useState<'cash' | 'upi' | 'cheque' | 'credit'>('cash');
-  const [paidAmountRupees, setPaidAmountRupees] = useState<string>('');
-  const [paymentReference, setPaymentReference] = useState('');
-
-  // Bill-level discount
-  const [billDiscountRupees, setBillDiscountRupees] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem('wholesale_bill_discount');
-      if (saved) {
-        const num = Number(saved);
-        if (!isNaN(num) && num >= 0) return num;
-      }
-    } catch { }
-    return 0;
-  });
-
-  // Wholesale GST Toggle (overall bill GST)
-  const [applyGst, setApplyGst] = useState<boolean>(() => Boolean(shop?.gstEnabled ?? true));
-  const [overallGstRateBp, setOverallGstRateBp] = useState<number>(500);
-
-  useEffect(() => {
-    try {
-      if (billDiscountRupees > 0) {
-        localStorage.setItem('wholesale_bill_discount', String(billDiscountRupees));
-      } else {
-        localStorage.removeItem('wholesale_bill_discount');
-      }
-    } catch { }
-  }, [billDiscountRupees]);
-
-  // Quick Add Customer Modal
-  const [showAddCustomerModal, setShowAddCustomerModal] = useState(false);
-  const [newCustomerName, setNewCustomerName] = useState('');
-  const [newCustomerContact, setNewCustomerContact] = useState('');
-  const [newCustomerPhone, setNewCustomerPhone] = useState('');
-  const [newCustomerEmail, setNewCustomerEmail] = useState('');
-  const [newCustomerGstin, setNewCustomerGstin] = useState('');
-  const [newCustomerBillingAddress, setNewCustomerBillingAddress] = useState('');
-  const [newCustomerShippingAddress, setNewCustomerShippingAddress] = useState('');
-  const [newCustomerCreditLimit, setNewCustomerCreditLimit] = useState('');
-  const [isSavingCustomer, setIsSavingCustomer] = useState(false);
-
-  // Invoice Generation State
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [generatedInvoice, setGeneratedInvoice] = useState<{ id: string; number: string; totalMinor: number } | null>(null);
-  const [showInvoiceModal, setShowInvoiceModal] = useState(false);
-  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
-
-  const handleDownloadInvoice = async (invoiceId: string, invoiceNumber?: string) => {
-    if (isDownloadingPdf) return;
-    setIsDownloadingPdf(true);
-    try {
-      const blob = await downloadInvoicePdf(invoiceId, 'wholesale_a4');
-      triggerBlobDownload(blob, `Wholesale_Invoice_${invoiceNumber || 'INV'}.pdf`);
-      showToast('Wholesale invoice PDF downloaded successfully', 'success');
-    } catch (err: any) {
-      console.error('Failed to download invoice PDF:', err);
-      showToast(err.message || 'Failed to download wholesale invoice PDF. Please try again.', 'error');
-    } finally {
-      setIsDownloadingPdf(false);
-    }
-  };
-
-  // Filter products: returns ALL products belonging to the selected branch, without arbitrary limit
   const filteredProducts = useMemo(() => {
-    if (!productSearch.trim()) return effectiveCatalog;
-    const q = productSearch.toLowerCase();
+    const q = productSearch.trim().toLowerCase();
+    if (!q) return effectiveCatalog;
     return effectiveCatalog.filter(
       (it) =>
         it.name.toLowerCase().includes(q) ||
-        (it.barcode && it.barcode.toLowerCase().includes(q)) ||
-        (it.sku && it.sku.toLowerCase().includes(q))
+        (it.sku && it.sku.toLowerCase().includes(q)) ||
+        (it.barcode && it.barcode.toLowerCase().includes(q))
     );
   }, [effectiveCatalog, productSearch]);
 
-  // Add Item to Wholesale Cart
   const handleAddItem = (item: Item) => {
-    // Default rate: wholesalePriceMinor if present, else priceMinor
-    const rateMinor = item.wholesalePriceMinor !== undefined && item.wholesalePriceMinor !== null
-      ? item.wholesalePriceMinor
-      : item.priceMinor;
-    const rateRupees = rateMinor / 100;
+    const liveStock = getLiveStockForItem(item);
+    const tracked = item.trackStock !== false;
+    if (tracked && liveStock <= 0) {
+      showToast(`"${item.name}" is out of stock in ${activeBranchObj?.name || 'this branch'}.`, 'warning');
+      return;
+    }
 
-    // Default quantity: minWholesaleQtyMilli if set, else 1
-    const defaultQty = item.minWholesaleQtyMilli ? item.minWholesaleQtyMilli / 1000 : 1;
+    const rateMinor =
+      item.wholesalePriceMinor !== undefined && item.wholesalePriceMinor !== null
+        ? item.wholesalePriceMinor
+        : item.priceMinor;
+    const rateRupees = Number((rateMinor / 100).toFixed(2));
+    const minQty = item.minWholesaleQtyMilli ? item.minWholesaleQtyMilli / 1000 : 1;
+    const initialQty = tracked ? Math.min(liveStock, minQty) : minQty;
 
     setCart((prev) => {
-      const existingIdx = prev.findIndex((l) => l.item.id === item.id);
-      if (existingIdx >= 0) {
+      const idx = prev.findIndex((l) => l.itemId === item.id);
+      if (idx >= 0) {
         const copy = [...prev];
-        copy[existingIdx].qty += 1;
+        const nextQty = Number((copy[idx].qty + 1).toFixed(3));
+        if (tracked && nextQty > liveStock) {
+          showToast(`Cannot exceed branch stock (${liveStock} ${copy[idx].unit}) for "${item.name}".`, 'warning');
+          return prev;
+        }
+        copy[idx] = { ...copy[idx], qty: nextQty, maxStock: liveStock };
         return copy;
       }
       return [
         ...prev,
         {
-          item,
-          qty: defaultQty,
+          itemId: item.id,
+          name: item.name,
+          hsn: item.hsn || '',
+          unit: item.unit || 'pcs',
+          qty: initialQty,
+          maxStock: liveStock,
           rateRupees,
           discountRupees: 0,
-          hsn: item.hsn || '',
-          gstRateBp: item.taxRateBp || 500,
-          unit: item.unit || 'Pcs',
+          gstRateBp: Number(item.taxRateBp ?? 500),
         },
       ];
     });
@@ -485,195 +399,187 @@ export function WholesaleBillingView({
     showToast(`Added "${item.name}" to wholesale order`);
   };
 
-  // Barcode / Enter key in product search
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       const q = productSearch.trim().toLowerCase();
-      const match = effectiveCatalog.find(
-        (it) =>
-          (it.barcode && it.barcode.toLowerCase() === q) ||
-          (it.sku && it.sku.toLowerCase() === q) ||
-          it.name.toLowerCase() === q
-      ) || filteredProducts[0];
-      if (match) {
-        handleAddItem(match);
-      }
+      if (!q) return;
+      const exact =
+        effectiveCatalog.find(
+          (it) =>
+            (it.barcode && it.barcode.toLowerCase() === q) ||
+            (it.sku && it.sku.toLowerCase() === q) ||
+            it.name.toLowerCase() === q
+        ) || filteredProducts[0];
+      if (exact) handleAddItem(exact);
     }
   };
 
-  // Calculations
-  const calculated = useMemo(() => {
-    let subtotalRupees = 0;
-    let lineDiscountsRupees = 0;
-    let taxableRupees = 0;
-    let totalQty = 0;
+  const updateCartLine = (itemId: string, patch: Partial<WholesaleCartLine>) => {
+    setCart((prev) =>
+      prev.map((line) => {
+        if (line.itemId !== itemId) return line;
+        const merged = { ...line, ...patch };
+        if (patch.qty !== undefined) {
+          const itemObj = effectiveCatalog.find((i) => i.id === itemId);
+          const tracked = itemObj ? itemObj.trackStock !== false : true;
+          if (tracked && merged.qty > merged.maxStock) {
+            showToast(`Stock limit reached: max ${merged.maxStock} ${merged.unit} available in branch.`, 'warning');
+            merged.qty = merged.maxStock;
+          }
+          if (merged.qty < 0.001) merged.qty = 0.001;
+        }
+        if (merged.rateRupees < 0) merged.rateRupees = 0;
+        if (merged.discountRupees < 0) merged.discountRupees = 0;
+        return merged;
+      })
+    );
+  };
 
-    const lineCalculations = cart.map((line) => {
-      const lineBaseRupees = (line.qty * line.rateRupees) - line.discountRupees;
-      subtotalRupees += line.qty * line.rateRupees;
-      lineDiscountsRupees += line.discountRupees;
-      taxableRupees += lineBaseRupees;
-      totalQty += line.qty;
+  const removeCartLine = (itemId: string) => {
+    setCart((prev) => prev.filter((l) => l.itemId !== itemId));
+  };
 
-      return {
-        lineBaseRupees,
-        lineCgst: 0,
-        lineSgst: 0,
-        lineIgst: 0,
-        lineTotalRupees: lineBaseRupees,
-      };
-    });
-
-    // Bill-level discount
-    const netTaxableRupees = Math.max(0, taxableRupees - billDiscountRupees);
-
-    let cgstRupees = 0;
-    let sgstRupees = 0;
-    let igstRupees = 0;
-
-    const effectiveGstBp = applyGst ? overallGstRateBp : 0;
-
-    if (effectiveGstBp > 0) {
-      if (isInterstate) {
-        igstRupees = (netTaxableRupees * effectiveGstBp) / 10000;
-      } else {
-        const halfRate = Math.floor(effectiveGstBp / 2);
-        cgstRupees = (netTaxableRupees * halfRate) / 10000;
-        sgstRupees = (netTaxableRupees * (effectiveGstBp - halfRate)) / 10000;
-      }
+  // Summary & Payment state
+  const [billDiscountRupees, setBillDiscountRupees] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem('wholesale_bill_discount') || 0);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    } catch {
+      return 0;
     }
+  });
+  useEffect(() => {
+    try {
+      if (billDiscountRupees > 0) localStorage.setItem('wholesale_bill_discount', String(billDiscountRupees));
+      else localStorage.removeItem('wholesale_bill_discount');
+    } catch {}
+  }, [billDiscountRupees]);
 
-    const totalTaxRupees = cgstRupees + sgstRupees + igstRupees;
-    const rawTotalRupees = netTaxableRupees + totalTaxRupees;
+  const [paymentMode, setPaymentMode] = useState<'cash' | 'upi' | 'cheque' | 'credit'>('cash');
+  const [paidAmountRupees, setPaidAmountRupees] = useState<string>('');
+  const [paymentReference, setPaymentReference] = useState('');
 
-    // Nearest rupee round off (<= .50 rounds down, >= .51 rounds up)
-    const rawPaise = Math.round(rawTotalRupees * 100);
-    const absPaise = Math.abs(rawPaise);
-    const baseRupees = Math.floor(absPaise / 100);
-    const remPaise = absPaise % 100;
-    const roundedAbsRupees = remPaise > 50 ? baseRupees + 1 : baseRupees;
-    const roundedTotalRupees = rawPaise < 0 ? -roundedAbsRupees : roundedAbsRupees;
-    const roundOffDiffRupees = Number((roundedTotalRupees - rawTotalRupees).toFixed(2));
+  const totals = useMemo(
+    () => calculateWholesaleCart(cart, billDiscountRupees, isInterstate),
+    [cart, billDiscountRupees, isInterstate]
+  );
 
-    const totalPaise = Math.round(roundedTotalRupees * 100);
-
-    return {
-      totalQty,
-      subtotalRupees,
-      lineDiscountsRupees,
-      netTaxableRupees,
-      cgstRupees,
-      sgstRupees,
-      igstRupees,
-      totalTaxRupees,
-      roundOffDiffRupees,
-      roundedTotalRupees,
-      totalPaise,
-      lineCalculations,
-    };
-  }, [cart, billDiscountRupees, isInterstate, applyGst, overallGstRateBp]);
-
-  // Payment Breakdown
   const paidNumeric = useMemo(() => {
     if (paymentMode === 'credit') return 0;
-    if (!paidAmountRupees.trim()) return calculated.roundedTotalRupees;
-    return Math.max(0, parseFloat(paidAmountRupees) || 0);
-  }, [paymentMode, paidAmountRupees, calculated.roundedTotalRupees]);
+    if (!paidAmountRupees.trim()) return totals.roundedTotalRupees;
+    const parsed = parseFloat(paidAmountRupees);
+    if (!Number.isFinite(parsed) || parsed < 0) return 0;
+    return Math.min(totals.roundedTotalRupees, parsed);
+  }, [paymentMode, paidAmountRupees, totals.roundedTotalRupees]);
 
-  const balanceOnCredit = useMemo(() => {
-    return Math.max(0, calculated.roundedTotalRupees - paidNumeric);
-  }, [calculated.roundedTotalRupees, paidNumeric]);
+  const balanceOnCredit = useMemo(
+    () => Math.max(0, Number((totals.roundedTotalRupees - paidNumeric).toFixed(2))),
+    [totals.roundedTotalRupees, paidNumeric]
+  );
 
-  // Customer Credit Limit check
   const creditStatus = useMemo(() => {
     if (!selectedCustomer) return null;
-    const limitMinor = selectedCustomer.creditLimitMinor || 0;
-    const duesMinor = selectedCustomer.duesMinor || selectedCustomer.unpaidInvoicesMinor || 0;
+    const limitMinor = Number(selectedCustomer.creditLimitMinor || 0);
+    const duesMinor = Number(selectedCustomer.duesMinor ?? selectedCustomer.unpaidInvoicesMinor ?? 0);
     const availableMinor = Math.max(0, limitMinor - duesMinor);
-
-    const newBalanceMinor = Math.round(balanceOnCredit * 100);
+    const newBalanceMinor = toPaise(balanceOnCredit);
     const isExceeded = limitMinor > 0 && newBalanceMinor > availableMinor;
-
-    return {
-      limitMinor,
-      duesMinor,
-      availableMinor,
-      isExceeded,
-    };
+    return { limitMinor, duesMinor, availableMinor, isExceeded };
   }, [selectedCustomer, balanceOnCredit]);
 
-  // Save new Wholesale Customer (saved exclusively to wholesale_customers table)
-  const handleSaveNewCustomer = async (e: React.FormEvent) => {
+  // Quick Add New Wholesale Customer Modal
+  const [showAddCustomerModal, setShowAddCustomerModal] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newContact, setNewContact] = useState('');
+  const [newPhone, setNewPhone] = useState('');
+  const [newEmail, setNewEmail] = useState('');
+  const [newGstin, setNewGstin] = useState('');
+  const [newBillingAddr, setNewBillingAddr] = useState('');
+  const [newShippingAddr, setNewShippingAddr] = useState('');
+  const [newCreditLimit, setNewCreditLimit] = useState('');
+  const [isSavingCustomer, setIsSavingCustomer] = useState(false);
+
+  const handleCreateCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCustomerName.trim()) {
-      showToast('Please enter customer/business name', 'error');
+    if (!newName.trim()) {
+      showToast('Please enter company / buyer name.', 'error');
       return;
     }
-    if (!newCustomerPhone.trim()) {
-      showToast('Please enter mobile number', 'error');
+    if (!newPhone.trim()) {
+      showToast('Please enter mobile number.', 'error');
+      return;
+    }
+    const cleanGstin = newGstin.trim().toUpperCase();
+    if (cleanGstin && cleanGstin.length !== 15) {
+      showToast('GSTIN must be 15 characters when provided.', 'error');
       return;
     }
 
     setIsSavingCustomer(true);
     try {
-      const payload: Partial<WholesaleCustomer> = {
-        name: newCustomerName.trim(),
-        companyName: newCustomerName.trim(),
-        contactPerson: newCustomerContact.trim() || null,
-        phone: newCustomerPhone.trim(),
-        email: newCustomerEmail.trim() || null,
-        gstin: newCustomerGstin.trim().toUpperCase() || null,
-        billingAddress: newCustomerBillingAddress.trim() || null,
-        shippingAddress: newCustomerShippingAddress.trim() || newCustomerBillingAddress.trim() || null,
-        creditLimitMinor: newCustomerCreditLimit ? Math.round(parseFloat(newCustomerCreditLimit) * 100) : 0,
-        branchId: activeBranchObj?.id || (selectedBranch && selectedBranch.toLowerCase() !== 'all' ? selectedBranch : null),
-      };
+      const res = await createWholesaleCustomer({
+        name: newName.trim(),
+        companyName: newName.trim(),
+        contactPerson: newContact.trim() || null,
+        phone: newPhone.trim(),
+        email: newEmail.trim() || null,
+        gstin: cleanGstin || null,
+        billingAddress: newBillingAddr.trim() || null,
+        shippingAddress: newShippingAddr.trim() || newBillingAddr.trim() || null,
+        creditLimitMinor: newCreditLimit ? toPaise(parseFloat(newCreditLimit)) : 0,
+        branchId: activeBranchObj?.id || null,
+      });
 
-      const res = await createWholesaleCustomer(payload);
       const created = res.customer;
-
-      showToast(`Wholesale Customer "${created.name}" created successfully!`, 'success');
-      setShowAddCustomerModal(false);
-      setNewCustomerName('');
-      setNewCustomerContact('');
-      setNewCustomerPhone('');
-      setNewCustomerEmail('');
-      setNewCustomerGstin('');
-      setNewCustomerBillingAddress('');
-      setNewCustomerShippingAddress('');
-      setNewCustomerCreditLimit('');
-
-      // Immediately add to wholesale customers list and select it so it appears in the dropdown immediately
       setWholesaleCustomers((prev) => [created, ...prev.filter((c) => c.id !== created.id)]);
       setSelectedCustomerId(created.id);
-      setCustomerSearchQuery('');
-
-      // Background refresh
+      setCustomerSearch('');
+      setShowAddCustomerModal(false);
+      setNewName('');
+      setNewContact('');
+      setNewPhone('');
+      setNewEmail('');
+      setNewGstin('');
+      setNewBillingAddr('');
+      setNewShippingAddr('');
+      setNewCreditLimit('');
+      showToast(`Wholesale buyer "${created.name}" created!`, 'success');
       loadWholesaleCustomers();
-      if (onRefreshData) await onRefreshData();
     } catch (err: any) {
-      showToast(err.message || 'Failed to create wholesale customer', 'error');
+      showToast(err.message || 'Failed to create wholesale buyer', 'error');
     } finally {
       setIsSavingCustomer(false);
     }
   };
 
-  // Generate Wholesale Invoice
+  // Invoice Submission & Success Modal
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [generatedInvoice, setGeneratedInvoice] = useState<{
+    id: string;
+    number: string;
+    totalMinor: number;
+    balanceMinor: number;
+    shareToken: string;
+    customerName: string;
+    customerPhone: string;
+  } | null>(null);
+  const [whatsappPhone, setWhatsappPhone] = useState('');
+  const [isSendingWhatsapp, setIsSendingWhatsapp] = useState(false);
+
   const handleGenerateInvoice = async () => {
     if (cart.length === 0) {
       showToast('Order cart is empty. Add at least one product.', 'warning');
       return;
     }
-
     if (!selectedCustomer) {
-      showToast('Please select a wholesale customer for B2B billing.', 'warning');
+      showToast('Please select a wholesale buyer first.', 'warning');
       return;
     }
-
     if (creditStatus?.isExceeded) {
       showToast(
-        `Credit limit exceeded! Customer available credit is ₹${(creditStatus.availableMinor / 100).toFixed(2)}, but requested credit balance is ₹${balanceOnCredit.toFixed(2)}.`,
+        `Credit limit exceeded! Available credit: ${formatINR(creditStatus.availableMinor)}, Balance due: ₹${balanceOnCredit.toFixed(2)}.`,
         'error'
       );
       return;
@@ -681,112 +587,46 @@ export function WholesaleBillingView({
 
     setIsSubmitting(true);
     try {
-      // Lines payload
-      const lines = cart.map((l) => {
-        const effectiveTaxRateBp = applyGst ? overallGstRateBp : 0;
-        return {
-          itemId: l.item.id,
-          name: l.item.name,
-          qtyMilli: Math.round(l.qty * 1000),
-          priceMinor: Math.round(l.rateRupees * 100),
-          taxRateBp: effectiveTaxRateBp,
-          taxRateBpOverride: effectiveTaxRateBp,
-          discountMinor: Math.round(l.discountRupees * 100),
-          hsn: l.hsn,
-          unit: l.unit,
-        };
-      });
-
-      // Payments payload
-      const payments = [];
-      const paidMinor = Math.round(paidNumeric * 100);
-
-      if (paidMinor > 0) {
-        payments.push({
-          mode: paymentMode === 'credit' ? 'cash' : paymentMode,
-          amountMinor: paidMinor,
-          reference: paymentReference.trim() || undefined,
-        });
-      }
-
-      if (balanceOnCredit > 0) {
-        payments.push({
-          mode: 'credit',
-          amountMinor: Math.round(balanceOnCredit * 100),
-          reference: 'Wholesale On-Account Credit',
-        });
-      }
-
-      const custName = selectedCustomer.name.trim();
-      const custPhone = selectedCustomer.phone?.trim() || undefined;
-      const custGstin = selectedCustomer.gstin?.trim().toUpperCase() || undefined;
-      const custContactPerson = (selectedCustomer as any).contactPerson?.trim() || undefined;
-      const custAddress = selectedCustomer.address?.trim() || undefined;
-      const shipAddress = shippingAddress.trim() || custAddress || undefined;
-
-      const payload = {
-        invoiceType: 'wholesale',
-        applyGst,
-        branchId: activeBranchObj?.id || (selectedBranch && selectedBranch.toLowerCase() !== 'all' ? selectedBranch : undefined),
+      const res = await createWholesaleInvoice({
+        branchId: activeBranchObj?.id,
         wholesaleCustomerId: selectedCustomer.id,
-        customerId: selectedCustomer.id,
-        customerName: custName,
-        customerPhone: custPhone,
-        customerGstin: custGstin,
-        billingAddress: custAddress,
-        shippingAddress: shipAddress,
-        contactPerson: custContactPerson,
-        placeState: customerStateCode || shopStateCode || '33',
         intra: !isInterstate,
-        customer: {
-          id: selectedCustomer.id,
-          name: custName,
-          phone: custPhone,
-          gstin: custGstin,
-          address: custAddress,
-          shippingAddress: shipAddress,
-          contactPerson: custContactPerson,
-          stateCode: customerStateCode || undefined,
-          stateName: customerStateName || undefined,
-        },
-        lines,
-        payments,
-        billDiscountMinor: Math.round(billDiscountRupees * 100),
-        custom: {
-          paymentTerms: paymentMode === 'credit' ? '30 Days Credit' : 'Due on Receipt',
-          billingAddress: custAddress,
-          shippingAddress: shipAddress,
-          customerGstin: custGstin,
-          customerState: customerStateName || undefined,
-          customerStateCode: customerStateCode || undefined,
-          contactPerson: custContactPerson,
-        },
-      };
-
-      const res = await api<any>('/api/invoices', {
-        method: 'POST',
-        body: JSON.stringify(payload),
+        applyGst: true,
+        billDiscountMinor: toPaise(billDiscountRupees),
+        paidMinor: paymentMode === 'credit' ? 0 : toPaise(paidNumeric),
+        paymentMethod: paymentMode,
+        reference: paymentReference.trim() || undefined,
+        shippingAddress: shippingAddress.trim() || undefined,
+        paymentTerms: paymentMode === 'credit' || balanceOnCredit > 0 ? '30 Days Credit' : 'Due on Receipt',
+        lines: cart.map((l) => ({
+          itemId: l.itemId,
+          name: l.name,
+          hsn: l.hsn || undefined,
+          unit: l.unit || undefined,
+          qtyMilli: toMilli(l.qty),
+          priceMinor: toPaise(l.rateRupees),
+          discountMinor: toPaise(l.discountRupees),
+          taxRateBp: l.gstRateBp,
+        })),
       });
-
-      const invId = res.invoice?.id || res.id || res.invoiceId;
-      const invNumber = res.invoice?.number || res.number || 'WH-BILL';
-      const invTotal = res.invoice?.totalMinor ?? res.totalMinor ?? calculated.totalPaise;
 
       setGeneratedInvoice({
-        id: invId,
-        number: invNumber,
-        totalMinor: invTotal,
+        id: res.invoice.id,
+        number: res.invoice.number,
+        totalMinor: res.invoice.totalMinor,
+        balanceMinor: res.invoice.balanceMinor,
+        shareToken: res.shareToken || res.invoice.shareToken || '',
+        customerName: selectedCustomer.companyName || selectedCustomer.name,
+        customerPhone: selectedCustomer.phone || '',
       });
-      setShowInvoiceModal(true);
-      showToast(`Wholesale Invoice ${invNumber} generated successfully!`, 'success');
+      setWhatsappPhone((selectedCustomer.phone || '').replace(/\D/g, '').slice(-10));
+      showToast(`Wholesale Invoice ${res.invoice.number} generated!`, 'success');
 
-      // Clear cart
       setCart([]);
       setBillDiscountRupees(0);
       setPaidAmountRupees('');
       setPaymentReference('');
       setSelectedCustomerId('');
-      // Refresh branch catalog, stock & wholesale customer balances immediately
       fetchBranchCatalog();
       fetchBranchStock();
       loadWholesaleCustomers();
@@ -798,1140 +638,823 @@ export function WholesaleBillingView({
     }
   };
 
+  const handleDownloadPdf = async (invoiceId: string, invoiceNumber: string) => {
+    if (isDownloadingPdf) return;
+    setIsDownloadingPdf(true);
+    try {
+      const blob = await downloadWholesaleInvoicePdf(invoiceId);
+      triggerBlobDownload(blob, `Wholesale_Invoice_${invoiceNumber}.pdf`);
+      showToast('Wholesale invoice PDF downloaded!', 'success');
+    } catch (err: any) {
+      showToast(err.message || 'Failed to download PDF', 'error');
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
+  const handleWhatsappShare = async () => {
+    if (!generatedInvoice) return;
+    const digits = whatsappPhone.replace(/\D/g, '');
+    if (digits.length < 10) {
+      showToast('Enter a valid 10-digit WhatsApp mobile number.', 'error');
+      return;
+    }
+    setIsSendingWhatsapp(true);
+    try {
+      await trackWholesaleWhatsapp(generatedInvoice.id, digits);
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      const billUrl = generatedInvoice.shareToken ? `${origin}/b/${generatedInvoice.shareToken}` : '';
+      const text = [
+        `*${wholesaleProfile?.displayName || shop?.name || 'Wholesale B2B Tax Invoice'}*`,
+        `Invoice: *${generatedInvoice.number}*`,
+        `Buyer: ${generatedInvoice.customerName}`,
+        `Total Amount: *${formatINR(generatedInvoice.totalMinor)}*`,
+        generatedInvoice.balanceMinor > 0 ? `Balance Due (Credit): *${formatINR(generatedInvoice.balanceMinor)}*` : `Status: *PAID*`,
+        billUrl ? `View / Download Tax Invoice PDF: ${billUrl}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const targetPhone = digits.length === 10 ? `91${digits}` : digits;
+      window.open(`https://wa.me/${targetPhone}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+    } catch (err: any) {
+      showToast(err.message || 'Failed to prepare WhatsApp share', 'error');
+    } finally {
+      setIsSendingWhatsapp(false);
+    }
+  };
+
   return (
-    <div className="wholesale-billing-container" style={{ padding: '0 0 2.5rem' }}>
-      {/* Main Grid: 2 Columns (Left: Selection & Cart, Right: Summary & Checkout) */}
+    <div className="wholesale-billing-container">
+      {/* Header Bar */}
+      <div className="wholesale-header-bar">
+        <div className="wholesale-header-left">
+          <div className="wholesale-header-icon">
+            <Building2 size={20} />
+          </div>
+          <div>
+            <h2 className="wholesale-header-title">Wholesale B2B Billing</h2>
+            <div className="wholesale-header-sub">
+              GST-compliant B2B Tax Invoices, Multi-Branch Stock Allocation &amp; Buyer Credit Control
+            </div>
+          </div>
+        </div>
+        <div className="wholesale-header-badges">
+          <span className="wholesale-meta-badge">
+            <MapPin size={14} /> Branch: {activeBranchObj?.name || 'Main Branch'}{' '}
+            {activeBranchObj?.code ? `(${activeBranchObj.code})` : ''}
+          </span>
+          <span className="wholesale-meta-badge">
+            GSTIN: {activeShopGstin || 'Not Configured'}
+          </span>
+          {onNavigateToInvoices && (
+            <button type="button" className="wholesale-btn-secondary" onClick={onNavigateToInvoices}>
+              <BookOpen size={14} /> Wholesale Invoices
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 2-Column Responsive Workspace */}
       <div className="wholesale-billing-grid">
-        {/* Left Column: Customer + Product Search + Order Items Table + Logistics */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-          {/* STEP 1: WHOLESALE CUSTOMER SELECTION */}
-          <div
-            style={{
-              background: '#ffffff',
-              borderRadius: '12px',
-              border: '1px solid #e2e8f0',
-              padding: '1.25rem',
-              boxShadow: '0 1px 3px rgba(0,0,0,0.02)',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <Users size={18} style={{ color: '#4f46e5' }} />
-                <strong style={{ fontSize: '0.95rem', color: '#1e293b' }}>
-                  Step 1: Select Wholesale Buyer / B2B Customer <span style={{ color: '#ef4444' }}>*</span>
-                </strong>
+        {/* LEFT COLUMN */}
+        <div className="wholesale-left-col">
+          {/* Step 1: Select Wholesale Buyer */}
+          <div className="wholesale-step-card">
+            <div className="wholesale-step-header">
+              <div className="wholesale-step-title">
+                <span className="wholesale-step-pill">1</span>
+                <Users size={17} />
+                <span>Select Wholesale Buyer / B2B Customer</span>
               </div>
               <button
                 type="button"
+                className="wholesale-btn-secondary"
                 onClick={() => setShowAddCustomerModal(true)}
-                style={{
-                  background: '#f1f5f9',
-                  border: '1px solid #cbd5e1',
-                  color: '#1e293b',
-                  padding: '0.4rem 0.75rem',
-                  borderRadius: '6px',
-                  fontSize: '0.8rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.35rem',
-                }}
               >
-                <UserPlus size={14} /> New Wholesale Customer
+                <UserPlus size={14} /> + New Wholesale Customer
               </button>
             </div>
 
-            {/* Customer Dropdown / Search */}
-            <div style={{ position: 'relative', marginBottom: '0.75rem' }}>
-              {wholesaleCustomers.length > 8 && (
-                <div style={{ marginBottom: '0.45rem', position: 'relative' }}>
-                  <input
-                    type="text"
-                    className="form-input"
-                    placeholder="Search wholesale customers by name, phone, or GSTIN..."
-                    value={customerSearchQuery}
-                    onChange={(e) => setCustomerSearchQuery(e.target.value)}
-                    style={{ fontSize: '0.84rem', padding: '0.35rem 0.6rem 0.35rem 2rem' }}
-                  />
-                  <Search size={14} style={{ position: 'absolute', left: '0.65rem', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
-                  {customerSearchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setCustomerSearchQuery('')}
-                      style={{ position: 'absolute', right: '0.65rem', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8' }}
-                    >
-                      <X size={13} />
-                    </button>
-                  )}
-                </div>
-              )}
-              <select
-                className="form-input"
-                value={selectedCustomerId}
-                onChange={(e) => setSelectedCustomerId(e.target.value)}
-                style={{ fontWeight: 500, fontSize: '0.9rem' }}
-                disabled={isLoadingWholesaleCustomers}
+            {/* Searchable Combobox */}
+            <div className="wholesale-combobox-wrap" ref={comboboxRef}>
+              <button
+                type="button"
+                className={`wholesale-combobox-trigger ${comboboxOpen ? 'open' : ''}`}
+                onClick={() => setComboboxOpen((o) => !o)}
               >
-                <option value="">
-                  {isLoadingWholesaleCustomers
-                    ? '-- Loading Wholesale Customers... --'
-                    : displayedWholesaleCustomers.length === 0 && customerSearchQuery
-                      ? '-- No Matching Wholesale Customers Found --'
-                      : wholesaleCustomers.length === 0
-                        ? '-- No Wholesale Customers Found (Click "+ New Wholesale Customer") --'
-                        : '-- Choose Wholesale Buyer / Company --'}
-                </option>
-                {displayedWholesaleCustomers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} {c.phone ? `(${c.phone})` : ''} · {c.gstin ? `GSTIN: ${c.gstin}` : 'Unregistered'}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <span>
+                  {isLoadingCustomers
+                    ? 'Loading wholesale buyers...'
+                    : selectedCustomer
+                      ? `${selectedCustomer.companyName || selectedCustomer.name}${selectedCustomer.phone ? ` · ${selectedCustomer.phone}` : ''}${selectedCustomer.gstin ? ` · ${selectedCustomer.gstin}` : ''}`
+                      : 'Search & select wholesale buyer by business name, contact, phone or GSTIN...'}
+                </span>
+                <ChevronDown size={16} />
+              </button>
 
-            {/* Selected Customer Details Card */}
-            {selectedCustomer && (
-              <div
-                style={{
-                  background: '#f8fafc',
-                  border: '1px solid #e2e8f0',
-                  borderRadius: '10px',
-                  padding: '1rem',
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-                  gap: '0.85rem',
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: '0.72rem', color: '#64748b', textTransform: 'uppercase', fontWeight: 600 }}>Buyer Firm</div>
-                  <div style={{ fontSize: '0.92rem', fontWeight: 700, color: '#1e293b' }}>{selectedCustomer.name}</div>
-                  {(selectedCustomer as any).contactPerson && (
-                    <div style={{ fontSize: '0.78rem', color: '#475569' }}>Attn: {(selectedCustomer as any).contactPerson}</div>
-                  )}
-                  <div style={{ fontSize: '0.78rem', color: '#475569', marginTop: '0.2rem', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <Phone size={13} style={{ color: '#64748b' }} /> {selectedCustomer.phone || '—'}
-                  </div>
-                </div>
-
-                <div>
-                  <div style={{ fontSize: '0.72rem', color: '#64748b', textTransform: 'uppercase', fontWeight: 600 }}>GSTIN &amp; Supply State</div>
-                  <div style={{ fontSize: '0.88rem', fontWeight: 600, color: selectedCustomer.gstin ? '#0284c7' : '#64748b' }}>
-                    {selectedCustomer.gstin || 'Unregistered B2C'}
-                  </div>
-                  {customerStateCode && (
-                    <div style={{ fontSize: '0.76rem', color: '#0369a1', marginTop: '0.2rem' }}>
-                      {STATES.find((s) => s.code === customerStateCode)?.name || 'State'} (Code {customerStateCode})
-                      {isInterstate ? (
-                        <span style={{ marginLeft: '4px', background: '#fef3c7', color: '#92400e', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
-                          Inter-State (IGST)
-                        </span>
-                      ) : (
-                        <span style={{ marginLeft: '4px', background: '#ecfdf5', color: '#065f46', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
-                          Intra-State (CGST+SGST)
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <div style={{ fontSize: '0.72rem', color: '#64748b', textTransform: 'uppercase', fontWeight: 600 }}>Credit Status</div>
-                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.4rem', marginTop: '0.15rem' }}>
-                    <span style={{ fontSize: '0.82rem', color: '#475569' }}>Dues:</span>
-                    <strong style={{ fontSize: '0.88rem', color: ((selectedCustomer.duesMinor || selectedCustomer.unpaidInvoicesMinor || 0) > 0) ? '#b45309' : '#059669' }}>
-                      ₹{(((selectedCustomer.duesMinor || selectedCustomer.unpaidInvoicesMinor || 0)) / 100).toFixed(2)}
-                    </strong>
-                  </div>
-                  <div style={{ fontSize: '0.76rem', color: '#64748b', marginTop: '0.15rem' }}>
-                    Credit Limit: <strong>₹{((selectedCustomer.creditLimitMinor || 0) / 100).toFixed(2)}</strong>
-                  </div>
-                  {creditStatus && creditStatus.limitMinor > 0 && (
-                    <div style={{ fontSize: '0.74rem', color: creditStatus.isExceeded ? '#dc2626' : '#16a34a', fontWeight: 600, marginTop: '0.2rem' }}>
-                      Available Credit: ₹{(creditStatus.availableMinor / 100).toFixed(2)}
-                    </div>
-                  )}
-                </div>
-
-                <div style={{ gridColumn: '1 / -1', borderTop: '1px dashed #cbd5e1', paddingTop: '0.65rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div style={{ fontSize: '0.75rem', color: '#475569' }}>
-                      <strong>Billing Address:</strong> {selectedCustomer.address || 'Address not configured'}
-                    </div>
-                  </div>
-                  <div style={{ marginTop: '0.4rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#334155', minWidth: '100px' }}>
-                      Shipping Address:
-                    </label>
+              {comboboxOpen && (
+                <div className="wholesale-combobox-menu">
+                  <div className="wholesale-combobox-search">
+                    <Search
+                      size={14}
+                      style={{ position: 'absolute', left: '1.15rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--ws-text-muted)' }}
+                    />
                     <input
                       type="text"
-                      className="form-input"
-                      value={shippingAddress}
-                      onChange={(e) => setShippingAddress(e.target.value)}
-                      placeholder="Delivery destination / Place of Supply"
-                      style={{ fontSize: '0.8rem', padding: '0.35rem 0.6rem' }}
+                      autoFocus
+                      className="wholesale-input"
+                      style={{ paddingLeft: '2rem' }}
+                      placeholder="Filter by Business Name, Contact Person, Phone, or GSTIN..."
+                      value={customerSearch}
+                      onChange={(e) => setCustomerSearch(e.target.value)}
                     />
                   </div>
+                  <div className="wholesale-combobox-list">
+                    {filteredCustomers.length === 0 ? (
+                      <div style={{ padding: '1rem', textAlign: 'center', fontSize: '0.84rem', color: 'var(--ws-text-muted)' }}>
+                        No matching wholesale buyers found.
+                      </div>
+                    ) : (
+                      filteredCustomers.map((c) => {
+                        const isSelected = c.id === selectedCustomerId;
+                        const dues = Number(c.duesMinor ?? c.unpaidInvoicesMinor ?? 0);
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            className={`wholesale-combobox-option ${isSelected ? 'selected' : ''}`}
+                            onClick={() => {
+                              setSelectedCustomerId(c.id);
+                              setComboboxOpen(false);
+                            }}
+                          >
+                            <div>
+                              <div style={{ fontWeight: 700, fontSize: '0.86rem', color: 'var(--ws-text-main)' }}>
+                                {c.companyName || c.name}
+                              </div>
+                              <div style={{ fontSize: '0.75rem', color: 'var(--ws-text-muted)', marginTop: 2 }}>
+                                {c.contactPerson ? `${c.contactPerson} · ` : ''}
+                                {c.phone || 'No Phone'} · {c.gstin ? `GSTIN: ${c.gstin}` : 'Unregistered'}
+                              </div>
+                            </div>
+                            <div style={{ textAlign: 'right', fontSize: '0.74rem' }}>
+                              <div style={{ fontWeight: 700, color: dues > 0 ? 'var(--ws-danger)' : 'var(--ws-success)' }}>
+                                Dues: {formatINR(dues)}
+                              </div>
+                              {Number(c.creditLimitMinor || 0) > 0 && (
+                                <div style={{ color: 'var(--ws-text-muted)' }}>
+                                  Limit: {formatINR(Number(c.creditLimitMinor || 0))}
+                                </div>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Selected Buyer Summary & Shipping Override */}
+            {selectedCustomer && (
+              <div className="wholesale-buyer-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <div>
+                    <strong style={{ fontSize: '0.94rem', color: 'var(--ws-primary-hover)' }}>
+                      {selectedCustomer.companyName || selectedCustomer.name}
+                    </strong>
+                    {selectedCustomer.contactPerson && (
+                      <span style={{ fontSize: '0.8rem', color: 'var(--ws-text-muted)', marginLeft: '0.5rem' }}>
+                        Attn: {selectedCustomer.contactPerson}
+                      </span>
+                    )}
+                  </div>
+                  {selectedCustomer.phone && (
+                    <span style={{ fontSize: '0.8rem', color: 'var(--ws-text-muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <Phone size={13} /> {selectedCustomer.phone}
+                    </span>
+                  )}
+                </div>
+
+                <div className="wholesale-badge-row">
+                  <span className={`wholesale-chip ${selectedCustomer.gstin ? 'registered' : 'unregistered'}`}>
+                    {selectedCustomer.gstin ? `GST Registered (${selectedCustomer.gstin})` : 'Unregistered Buyer'}
+                  </span>
+                  <span className="wholesale-chip">
+                    State Code: {customerStateCode || shopFallbackState}
+                    {customerStateName ? ` (${customerStateName})` : ''}
+                  </span>
+                  <span className="wholesale-chip dues">
+                    Current Unpaid Dues: {formatINR(creditStatus?.duesMinor || 0)}
+                  </span>
+                  <span className="wholesale-chip credit-ok">
+                    {creditStatus && creditStatus.limitMinor > 0
+                      ? `Available Credit: ${formatINR(creditStatus.availableMinor)} / ${formatINR(creditStatus.limitMinor)}`
+                      : 'Credit Limit: Unlimited'}
+                  </span>
+                </div>
+
+                <div style={{ marginTop: '0.8rem' }}>
+                  <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, color: 'var(--ws-text-muted)', marginBottom: 4 }}>
+                    Shipping Address Override (for this invoice)
+                  </label>
+                  <textarea
+                    rows={2}
+                    className="wholesale-input"
+                    value={shippingAddress}
+                    onChange={(e) => setShippingAddress(e.target.value)}
+                    placeholder="Delivery / consignee shipping address..."
+                  />
                 </div>
               </div>
             )}
           </div>
 
-          {/* STEP 2: PRODUCT SEARCH & CART TABLE */}
-          <div
-            style={{
-              background: '#ffffff',
-              borderRadius: '12px',
-              border: '1px solid #e2e8f0',
-              padding: '1.25rem',
-              boxShadow: '0 1px 3px rgba(0,0,0,0.02)',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <Package size={18} style={{ color: '#4f46e5' }} />
-                <strong style={{ fontSize: '0.95rem', color: '#1e293b' }}>
-                  Step 2: Add Bulk Products to Order ({cart.length} items)
-                </strong>
+          {/* Step 2: Add Bulk Products & Order Cart */}
+          <div className="wholesale-step-card">
+            <div className="wholesale-step-header">
+              <div className="wholesale-step-title">
+                <span className="wholesale-step-pill">2</span>
+                <Package size={17} />
+                <span>Add Bulk Products &amp; Order Cart</span>
               </div>
-              <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
-                Auto-applies Wholesale Price &amp; checks Min Qty
-              </div>
+              <button
+                type="button"
+                className="wholesale-btn-secondary"
+                onClick={() => setIsProductPickerOpen(true)}
+              >
+                <Search size={14} /> Browse Branch Catalog ({effectiveCatalog.length})
+              </button>
             </div>
 
-            {/* Search Bar */}
-            <div style={{ position: 'relative', marginBottom: '1rem' }}>
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
-                <div style={{ position: 'relative', flex: 1 }}>
-                  <input
-                    ref={searchInputRef}
-                    type="text"
-                    className="form-input"
-                    placeholder="Search by Barcode, Item Name, or SKU (Press Enter to add)..."
-                    value={productSearch}
-                    onChange={(e) => {
-                      setProductSearch(e.target.value);
-                      setIsProductPickerOpen(true);
-                    }}
-                    onFocus={() => setIsProductPickerOpen(true)}
-                    onKeyDown={handleSearchKeyDown}
-                    style={{ paddingLeft: '2.4rem' }}
-                  />
-                  <span style={{ position: 'absolute', left: '0.8rem', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8', display: 'flex', alignItems: 'center' }}>
-                    <Search size={16} />
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setIsProductPickerOpen(!isProductPickerOpen)}
-                  style={{ padding: '0.5rem 1rem', fontSize: '0.85rem' }}
-                >
-                  {isProductPickerOpen ? 'Close Catalog' : 'Browse Catalog'}
-                </button>
-              </div>
-
-              {/* Product Picker Dropdown */}
-              {isProductPickerOpen && (
-                <div
-                  style={{
-                    position: 'absolute',
-                    top: '100%',
-                    left: 0,
-                    right: 0,
-                    zIndex: 50,
-                    background: '#ffffff',
-                    border: '1px solid #cbd5e1',
-                    borderRadius: '8px',
-                    boxShadow: '0 10px 25px rgba(0,0,0,0.1)',
-                    maxHeight: '320px',
-                    overflowY: 'auto',
-                    marginTop: '4px',
-                  }}
-                >
-                  {filteredProducts.length === 0 ? (
-                    <div style={{ padding: '1rem', textAlign: 'center', color: '#64748b', fontSize: '0.85rem' }}>
-                      No matching products found.
-                    </div>
-                  ) : (
-                    filteredProducts.map((it) => {
-                      const wholesaleRupees = it.wholesalePriceMinor ? (it.wholesalePriceMinor / 100).toFixed(2) : null;
-                      const retailRupees = (it.priceMinor / 100).toFixed(2);
-                      const minWholesaleQty = it.minWholesaleQtyMilli ? it.minWholesaleQtyMilli / 1000 : null;
-
-                      // Available stock in the currently selected branch
-                      const stockUnits = branchStockMap[it.id] !== undefined ? branchStockMap[it.id] : 0;
-                      const isZeroStock = stockUnits <= 0;
-                      const formattedQty = stockUnits <= 0 ? 0 : (stockUnits % 1 === 0 ? stockUnits : Number(stockUnits.toFixed(2)));
-                      const displayUnit = formatStockUnit(formattedQty, it.unit);
-
+            {/* Product Search Input */}
+            <div style={{ position: 'relative', marginBottom: '0.9rem' }}>
+              <Search
+                size={15}
+                style={{ position: 'absolute', left: '0.8rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--ws-text-muted)' }}
+              />
+              <input
+                type="text"
+                className="wholesale-input"
+                style={{ paddingLeft: '2.2rem' }}
+                placeholder="Scan barcode or type product name / SKU and press Enter..."
+                value={productSearch}
+                onChange={(e) => setProductSearch(e.target.value)}
+                onKeyDown={handleSearchKeyDown}
+              />
+              {productSearch.trim() && filteredProducts.length > 0 && (
+                <div className="wholesale-combobox-menu">
+                  <div className="wholesale-combobox-list">
+                    {filteredProducts.slice(0, 12).map((it) => {
+                      const stock = getLiveStockForItem(it);
+                      const rate =
+                        it.wholesalePriceMinor !== undefined && it.wholesalePriceMinor !== null
+                          ? it.wholesalePriceMinor
+                          : it.priceMinor;
                       return (
-                        <div
+                        <button
                           key={it.id}
+                          type="button"
+                          className="wholesale-combobox-option"
                           onClick={() => handleAddItem(it)}
-                          style={{
-                            padding: '0.65rem 1rem',
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            borderBottom: '1px solid #f1f5f9',
-                            cursor: 'pointer',
-                            transition: 'background 0.15s',
-                          }}
-                          onMouseEnter={(e) => (e.currentTarget.style.background = '#f8fafc')}
-                          onMouseLeave={(e) => (e.currentTarget.style.background = '#ffffff')}
                         >
                           <div>
-                            <div style={{ fontWeight: 600, fontSize: '0.88rem', color: '#1e293b' }}>{it.name}</div>
-                            <div style={{ fontSize: '0.74rem', color: '#64748b' }}>
-                              SKU: {it.sku || '—'} · HSN: {it.hsn || '—'} · Tax: {(it.taxRateBp || 500) / 100}% · Unit: {it.unit || 'Pcs'}
+                            <div style={{ fontWeight: 700, fontSize: '0.85rem' }}>{it.name}</div>
+                            <div style={{ fontSize: '0.74rem', color: 'var(--ws-text-muted)' }}>
+                              {it.sku ? `SKU: ${it.sku} · ` : ''}
+                              {it.hsn ? `HSN: ${it.hsn} · ` : ''}
+                              GST: {((it.taxRateBp || 0) / 100).toFixed(0)}%
                             </div>
                           </div>
-
-                          <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', whiteSpace: 'nowrap' }}>
-                              <span style={{ fontSize: '0.9rem', fontWeight: 700, color: '#16a34a' }}>
-                                ₹{wholesaleRupees || retailRupees}
-                              </span>
-                              <span style={{ color: '#94a3b8', fontWeight: 400, fontSize: '0.82rem', margin: '0 2px' }}>|</span>
-                              <span
-                                style={{
-                                  fontSize: '0.8rem',
-                                  fontWeight: isZeroStock ? 600 : 500,
-                                  color: isZeroStock ? '#dc2626' : '#475569',
-                                }}
-                              >
-                                Stock: {formattedQty} {displayUnit}
-                              </span>
+                          <div style={{ textAlign: 'right' }}>
+                            <div style={{ fontWeight: 700, color: 'var(--ws-primary)' }}>{formatINR(rate)}</div>
+                            <div style={{ fontSize: '0.74rem', color: stock > 0 ? 'var(--ws-success)' : 'var(--ws-danger)' }}>
+                              {it.trackStock === false ? 'Unlim.' : `Stock: ${stock} ${it.unit || 'pcs'}`}
                             </div>
-                            {minWholesaleQty && (
-                              <div style={{ fontSize: '0.7rem', color: '#b45309', fontWeight: 600, marginTop: '2px' }}>
-                                Min Qty: {minWholesaleQty} {formatStockUnit(minWholesaleQty, it.unit)}
-                              </div>
-                            )}
                           </div>
-                        </div>
+                        </button>
                       );
-                    })
-                  )}
+                    })}
+                  </div>
                 </div>
               )}
             </div>
 
-            {/* Cart Table */}
-            {cart.length === 0 ? (
-              <div
-                style={{
-                  padding: '2.5rem 1rem',
-                  textAlign: 'center',
-                  background: '#f8fafc',
-                  border: '1px dashed #cbd5e1',
-                  borderRadius: '8px',
-                  color: '#64748b',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '0.5rem', color: '#94a3b8' }}>
-                  <ShoppingCart size={36} strokeWidth={1.5} />
-                </div>
-                <strong style={{ fontSize: '0.92rem', color: '#334155' }}>Wholesale Order Cart is Empty</strong>
-                <p style={{ margin: '0.35rem 0 0', fontSize: '0.8rem' }}>
-                  Search for products above or scan barcodes to begin assembling your bulk wholesale invoice.
-                </p>
-              </div>
-            ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
-                  <thead>
-                    <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
-                      <th style={{ padding: '0.65rem', width: '35px' }}>#</th>
-                      <th style={{ padding: '0.65rem' }}>Description</th>
-                      <th style={{ padding: '0.65rem', width: '90px', textAlign: 'center' }}>HSN</th>
-                      <th style={{ padding: '0.65rem', width: '100px', textAlign: 'center' }}>Quantity</th>
-                      <th style={{ padding: '0.65rem', width: '115px', textAlign: 'right' }}>Wholesale ₹</th>
-                      <th style={{ padding: '0.65rem', width: '90px', textAlign: 'right' }}>Disc ₹</th>
-                      <th style={{ padding: '0.65rem', width: '115px', textAlign: 'right' }}>Amount ₹</th>
-                      <th style={{ padding: '0.65rem', width: '40px', textAlign: 'center' }}></th>
+            {/* Editable Cart Table */}
+            <div className="wholesale-cart-table-wrap">
+              <table className="wholesale-cart-table">
+                <thead>
+                  <tr>
+                    <th>Item / HSN / Unit</th>
+                    <th style={{ width: '95px' }}>Qty</th>
+                    <th style={{ width: '115px' }}>Rate (₹)</th>
+                    <th style={{ width: '105px' }}>Disc (₹)</th>
+                    <th style={{ width: '85px' }}>GST %</th>
+                    <th style={{ textAlign: 'right', width: '115px' }}>Line Total</th>
+                    <th style={{ width: '48px' }}></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cart.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} style={{ textAlign: 'center', padding: '2rem 1rem', color: 'var(--ws-text-muted)' }}>
+                        No products in cart yet. Search above or open Branch Catalog to add wholesale items.
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {cart.map((line, idx) => {
-                      const minQty = line.item.minWholesaleQtyMilli ? line.item.minWholesaleQtyMilli / 1000 : null;
-                      const isBelowMin = minQty && line.qty < minQty;
-                      const lineCalc = calculated.lineCalculations[idx];
-
+                  ) : (
+                    cart.map((line) => {
+                      const gross = line.qty * line.rateRupees;
+                      const base = Math.max(0, gross - line.discountRupees);
+                      const gstAmt = (base * line.gstRateBp) / 10000;
+                      const lineTotal = base + gstAmt;
                       return (
-                        <tr key={line.item.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                          <td style={{ padding: '0.65rem', textAlign: 'center', color: '#64748b' }}>{idx + 1}</td>
-                          <td style={{ padding: '0.65rem' }}>
-                            <div style={{ fontWeight: 600, color: '#1e293b' }}>{line.item.name}</div>
-                            <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
-                              SKU: {line.item.sku || '—'} · Unit: {line.unit}
+                        <tr key={line.itemId}>
+                          <td>
+                            <div style={{ fontWeight: 700, color: 'var(--ws-text-main)' }}>{line.name}</div>
+                            <div style={{ fontSize: '0.73rem', color: 'var(--ws-text-muted)' }}>
+                              HSN: {line.hsn || '—'} · Unit: {line.unit} · Avail: {line.maxStock >= 999999 ? '∞' : line.maxStock}
                             </div>
-                            {isBelowMin && (
-                              <div style={{ fontSize: '0.68rem', color: '#dc2626', fontWeight: 600, marginTop: '2px', display: 'flex', alignItems: 'center', gap: '3px' }}>
-                                <AlertTriangle size={12} /> Below min wholesale qty ({minQty} {line.unit})
-                              </div>
-                            )}
                           </td>
-                          <td style={{ padding: '0.65rem', textAlign: 'center', color: '#475569' }}>
-                            {line.hsn || '—'}
-                          </td>
-                          <td style={{ padding: '0.65rem', textAlign: 'center' }}>
+                          <td>
                             <input
                               type="number"
-                              min="1"
+                              min="0.001"
                               step="any"
-                              className="form-input"
+                              max={line.maxStock >= 999999 ? undefined : line.maxStock}
+                              className="wholesale-cell-input"
                               value={line.qty}
-                              onChange={(e) => {
-                                const val = Math.max(1, parseFloat(e.target.value) || 1);
-                                setCart((prev) => {
-                                  const copy = [...prev];
-                                  copy[idx].qty = val;
-                                  return copy;
-                                });
-                              }}
-                              style={{ width: '75px', textAlign: 'center', padding: '0.35rem 0.4rem', fontSize: '0.85rem' }}
+                              onChange={(e) => updateCartLine(line.itemId, { qty: parseFloat(e.target.value) || 0 })}
                             />
                           </td>
-                          <td style={{ padding: '0.65rem', textAlign: 'right' }}>
+                          <td>
                             <input
                               type="number"
                               min="0"
                               step="0.01"
-                              className="form-input"
+                              className="wholesale-cell-input"
                               value={line.rateRupees}
-                              onChange={(e) => {
-                                const val = Math.max(0, parseFloat(e.target.value) || 0);
-                                setCart((prev) => {
-                                  const copy = [...prev];
-                                  copy[idx].rateRupees = val;
-                                  return copy;
-                                });
-                              }}
-                              style={{ width: '90px', textAlign: 'right', padding: '0.35rem 0.4rem', fontSize: '0.85rem' }}
+                              onChange={(e) => updateCartLine(line.itemId, { rateRupees: parseFloat(e.target.value) || 0 })}
                             />
                           </td>
-                          <td style={{ padding: '0.65rem', textAlign: 'right' }}>
+                          <td>
                             <input
                               type="number"
                               min="0"
                               step="0.01"
-                              className="form-input"
+                              className="wholesale-cell-input"
                               value={line.discountRupees}
-                              onChange={(e) => {
-                                const val = Math.max(0, parseFloat(e.target.value) || 0);
-                                setCart((prev) => {
-                                  const copy = [...prev];
-                                  copy[idx].discountRupees = val;
-                                  return copy;
-                                });
-                              }}
-                              style={{ width: '70px', textAlign: 'right', padding: '0.35rem 0.4rem', fontSize: '0.85rem' }}
+                              onChange={(e) => updateCartLine(line.itemId, { discountRupees: parseFloat(e.target.value) || 0 })}
                             />
                           </td>
-                          <td style={{ padding: '0.65rem', textAlign: 'right', fontWeight: 600, color: '#1e293b' }}>
-                            ₹{lineCalc ? lineCalc.lineTotalRupees.toFixed(2) : '0.00'}
+                          <td>
+                            <select
+                              className="wholesale-cell-input"
+                              value={line.gstRateBp}
+                              onChange={(e) => updateCartLine(line.itemId, { gstRateBp: Number(e.target.value) })}
+                            >
+                              {GST_OPTIONS.map((opt) => (
+                                <option key={opt.bp} value={opt.bp}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                              {!GST_OPTIONS.some((o) => o.bp === line.gstRateBp) && (
+                                <option value={line.gstRateBp}>{(line.gstRateBp / 100).toFixed(1)}%</option>
+                              )}
+                            </select>
                           </td>
-                          <td style={{ padding: '0.65rem', textAlign: 'center' }}>
+                          <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--ws-primary-hover)' }}>
+                            ₹{lineTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td>
                             <button
                               type="button"
-                              onClick={() => {
-                                setCart((prev) => prev.filter((_, i) => i !== idx));
-                              }}
-                              style={{
-                                background: 'transparent',
-                                border: 'none',
-                                color: '#94a3b8',
-                                cursor: 'pointer',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                padding: '2px',
-                              }}
+                              className="wholesale-icon-btn danger"
                               title="Remove item"
+                              onClick={() => removeCartLine(line.itemId)}
                             >
-                              <Trash2 size={15} />
+                              <Trash2 size={14} />
                             </button>
                           </td>
                         </tr>
                       );
-                    })}
-                  </tbody>
-                </table>
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        {/* RIGHT STICKY PANEL */}
+        <div className="wholesale-summary-card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
+            <strong style={{ fontSize: '0.96rem', color: 'var(--ws-primary-hover)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <ShoppingCart size={16} /> B2B Invoice Summary
+            </strong>
+            <span className={`wholesale-pos-badge ${isInterstate ? 'inter' : 'intra'}`}>
+              {isInterstate ? 'Inter-State (IGST)' : 'Intra-State (CGST + SGST)'}
+            </span>
+          </div>
+
+          <div className="wholesale-summary-row">
+            <span>Subtotal ({totals.totalQty} units)</span>
+            <strong>₹{totals.subtotalRupees.toFixed(2)}</strong>
+          </div>
+          <div className="wholesale-summary-row">
+            <span>Line Discounts</span>
+            <strong>- ₹{totals.lineDiscountsRupees.toFixed(2)}</strong>
+          </div>
+          <div className="wholesale-summary-row" style={{ gap: '0.5rem' }}>
+            <span>Bill Discount (₹)</span>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              className="wholesale-cell-input"
+              style={{ width: '110px', textAlign: 'right' }}
+              value={billDiscountRupees || ''}
+              placeholder="0.00"
+              onChange={(e) => setBillDiscountRupees(Math.max(0, parseFloat(e.target.value) || 0))}
+            />
+          </div>
+          <div className="wholesale-summary-row">
+            <span>Net Taxable Value</span>
+            <strong>₹{totals.netTaxableRupees.toFixed(2)}</strong>
+          </div>
+
+          {!isInterstate ? (
+            <>
+              <div className="wholesale-summary-row">
+                <span>CGST</span>
+                <strong>₹{totals.cgstRupees.toFixed(2)}</strong>
+              </div>
+              <div className="wholesale-summary-row">
+                <span>SGST</span>
+                <strong>₹{totals.sgstRupees.toFixed(2)}</strong>
+              </div>
+            </>
+          ) : (
+            <div className="wholesale-summary-row">
+              <span>IGST</span>
+              <strong>₹{totals.igstRupees.toFixed(2)}</strong>
+            </div>
+          )}
+
+          <div className="wholesale-summary-row">
+            <span>Round-off</span>
+            <strong>{totals.roundOffDiffRupees >= 0 ? '+' : ''}₹{totals.roundOffDiffRupees.toFixed(2)}</strong>
+          </div>
+
+          <div className="wholesale-grand-total">
+            <span>Grand Total</span>
+            <span>₹{totals.roundedTotalRupees.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+          </div>
+
+          {/* Payment Mode Pills */}
+          <div style={{ fontSize: '0.77rem', fontWeight: 700, color: 'var(--ws-text-muted)', marginBottom: 6 }}>
+            Payment Mode
+          </div>
+          <div className="wholesale-payment-modes">
+            {[
+              { id: 'cash' as const, label: 'CASH', icon: Banknote },
+              { id: 'upi' as const, label: 'UPI', icon: QrCode },
+              { id: 'cheque' as const, label: 'CHEQUE', icon: FileText },
+              { id: 'credit' as const, label: 'CREDIT', icon: Clock },
+            ].map((m) => {
+              const Icon = m.icon;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`wholesale-mode-pill ${paymentMode === m.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setPaymentMode(m.id);
+                    if (m.id === 'credit') setPaidAmountRupees('0');
+                  }}
+                >
+                  <Icon size={15} /> {m.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', marginBottom: '1rem' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--ws-text-muted)', marginBottom: 4 }}>
+                Paid Amount Now (₹) {paymentMode === 'credit' ? '(Full Credit)' : '(Leave blank for full)'}
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                className="wholesale-input"
+                value={paidAmountRupees}
+                disabled={paymentMode === 'credit'}
+                placeholder={paymentMode === 'credit' ? '0.00' : totals.roundedTotalRupees.toFixed(2)}
+                onChange={(e) => setPaidAmountRupees(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--ws-text-muted)', marginBottom: 4 }}>
+                Reference / UTR / Cheque No.
+              </label>
+              <input
+                type="text"
+                className="wholesale-input"
+                value={paymentReference}
+                placeholder="e.g. UTR123456 / Chq #4412"
+                onChange={(e) => setPaymentReference(e.target.value)}
+              />
+            </div>
+
+            {balanceOnCredit > 0 && (
+              <div className="wholesale-alert-warn">
+                <span>Balance Due (Credit):</span>
+                <strong>₹{balanceOnCredit.toFixed(2)}</strong>
+              </div>
+            )}
+
+            {creditStatus?.isExceeded && (
+              <div className="wholesale-alert-danger">
+                <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                <div>
+                  <strong>Credit Limit Blocked:</strong> Available credit is {formatINR(creditStatus.availableMinor)}, but credit
+                  balance requested is ₹{balanceOnCredit.toFixed(2)}. Increase paid amount to proceed.
+                </div>
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            className="btn-wholesale-submit"
+            disabled={isSubmitting || cart.length === 0 || !selectedCustomer || Boolean(creditStatus?.isExceeded)}
+            onClick={handleGenerateInvoice}
+          >
+            <FileCheck size={18} />
+            {isSubmitting ? 'Generating Wholesale Invoice...' : 'Generate Wholesale Invoice'}
+          </button>
         </div>
+      </div>
 
-        {/* Right Column: Calculations & Payment & Checkout */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-            {/* Bill Summary Card */}
-            <div
-              style={{
-                background: '#ffffff',
-                borderRadius: '12px',
-                border: '1px solid #e2e8f0',
-                padding: '1.25rem',
-                boxShadow: '0 2px 6px rgba(0,0,0,0.03)',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', borderBottom: '1px solid #f1f5f9', paddingBottom: '0.65rem' }}>
-                <strong style={{ fontSize: '0.98rem', color: '#1e293b' }}>Tax Invoice Summary</strong>
-                <span
-                  className="ws-series-badge"
-                  style={{
-                    fontSize: '0.8rem',
-                    background: isSuperAdmin ? '#F3EDF3' : '#ede9fe',
-                    color: isSuperAdmin ? '#49364A' : '#6d4aff',
-                    border: isSuperAdmin ? '1px solid #D8CBD8' : 'none',
-                    padding: '2px 8px',
-                    borderRadius: '12px',
-                    fontWeight: 600,
-                  }}
-                >
-                  {wholesaleProfile.invoicePrefix || 'WH'} Series
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', fontSize: '0.86rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748b' }}>
-                  <span>Total Items / Quantity</span>
-                  <span style={{ fontWeight: 600, color: '#1e293b' }}>
-                    {cart.length} lines · {calculated.totalQty} units
-                  </span>
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748b' }}>
-                  <span>Subtotal (Gross)</span>
-                  <span style={{ fontWeight: 600, color: '#1e293b' }}>₹{calculated.subtotalRupees.toFixed(2)}</span>
-                </div>
-
-                {calculated.lineDiscountsRupees > 0 && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', color: '#16a34a' }}>
-                    <span>Item Discounts</span>
-                    <span style={{ fontWeight: 600 }}>-₹{calculated.lineDiscountsRupees.toFixed(2)}</span>
-                  </div>
-                )}
-
-                {/* Overall Discount Input */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#64748b' }}>
-                  <span>Bill Discount (₹)</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    className="form-input"
-                    value={billDiscountRupees || ''}
-                    onChange={(e) => setBillDiscountRupees(Math.max(0, parseFloat(e.target.value) || 0))}
-                    placeholder="0.00"
-                    style={{ width: '90px', textAlign: 'right', padding: '0.25rem 0.4rem', fontSize: '0.82rem' }}
-                  />
-                </div>
-
-                <div style={{ borderTop: '1px dashed #cbd5e1', margin: '0.25rem 0' }} />
-
-                {/* GST Toggle & Mode (Per-Product or Overall Bill) */}
-                <div
-                  style={{
-                    background: '#f8fafc',
-                    border: '1px solid #e2e8f0',
-                    borderRadius: '10px',
-                    padding: '0.6rem 0.7rem',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '0.5rem',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontWeight: 700, color: '#1e293b', fontSize: '0.84rem' }}>
-                      Apply GST
-                    </span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={applyGst}
-                      onClick={() => setApplyGst((prev) => !prev)}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '0.4rem',
-                        padding: '0.2rem 0.55rem',
-                        borderRadius: '999px',
-                        border: applyGst ? '1px solid #16a34a' : '1px solid #cbd5e1',
-                        background: applyGst ? '#dcfce7' : '#ffffff',
-                        color: applyGst ? '#166534' : '#64748b',
-                        fontWeight: 700,
-                        fontSize: '0.76rem',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <span
-                        style={{
-                          width: '8px',
-                          height: '8px',
-                          borderRadius: '50%',
-                          background: applyGst ? '#16a34a' : '#94a3b8',
-                        }}
-                      />
-                      {applyGst ? 'ON' : 'OFF'}
-                    </button>
-                  </div>
-
-                  {applyGst && (
-                    <>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                        <div
-                          style={{
-                            padding: '0.32rem 0.65rem',
-                            borderRadius: '7px',
-                            fontSize: '0.76rem',
-                            fontWeight: 700,
-                            border: '1.5px solid #4f46e5',
-                            background: '#eef2ff',
-                            color: '#4338ca',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                          }}
-                        >
-                          Overall Bill
-                        </div>
-                      </div>
-
-                      {true && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', flexWrap: 'wrap' }}>
-                          {[500, 1200, 1800, 2800].map((bp) => {
-                            const active = overallGstRateBp === bp;
-                            return (
-                              <button
-                                key={bp}
-                                type="button"
-                                onClick={() => setOverallGstRateBp(bp)}
-                                style={{
-                                  padding: '0.2rem 0.48rem',
-                                  borderRadius: '6px',
-                                  fontSize: '0.74rem',
-                                  fontWeight: 700,
-                                  cursor: 'pointer',
-                                  border: active ? '1.5px solid #4f46e5' : '1px solid #cbd5e1',
-                                  background: active ? '#eef2ff' : '#ffffff',
-                                  color: active ? '#4338ca' : '#334155',
-                                }}
-                              >
-                                {bp / 100}%
-                              </button>
-                            );
-                          })}
-                          <input
-                            type="number"
-                            min="0"
-                            max="100"
-                            step="0.5"
-                            className="form-input"
-                            value={overallGstRateBp / 100}
-                            onChange={(e) => {
-                              const pct = Math.max(0, Math.min(100, parseFloat(e.target.value) || 0));
-                              setOverallGstRateBp(Math.round(pct * 100));
-                            }}
-                            style={{ width: '56px', textAlign: 'right', padding: '0.18rem 0.35rem', fontSize: '0.76rem', marginLeft: 'auto' }}
-                            title="Custom Overall GST %"
-                          />
-                          <span style={{ fontSize: '0.74rem', color: '#64748b', fontWeight: 600 }}>%</span>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748b' }}>
-                  <span>Taxable Amount</span>
-                  <span style={{ fontWeight: 600, color: '#1e293b' }}>₹{calculated.netTaxableRupees.toFixed(2)}</span>
-                </div>
-
-                {!applyGst ? (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', color: '#94a3b8', fontSize: '0.8rem' }}>
-                    <span>GST</span>
-                    <span>Not Applied (0%)</span>
-                  </div>
-                ) : isInterstate ? (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748b' }}>
-                    <span>Integrated GST (IGST)</span>
-                    <span style={{ fontWeight: 600, color: '#1e293b' }}>₹{calculated.igstRupees.toFixed(2)}</span>
-                  </div>
-                ) : (
-                  <>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748b' }}>
-                      <span>Central GST (CGST)</span>
-                      <span style={{ fontWeight: 600, color: '#1e293b' }}>₹{calculated.cgstRupees.toFixed(2)}</span>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748b' }}>
-                      <span>State GST (SGST)</span>
-                      <span style={{ fontWeight: 600, color: '#1e293b' }}>₹{calculated.sgstRupees.toFixed(2)}</span>
-                    </div>
-                  </>
-                )}
-
-                {calculated.roundOffDiffRupees !== 0 && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748b' }}>
-                    <span>Round Off</span>
-                    <span style={{ fontWeight: 600, color: calculated.roundOffDiffRupees > 0 ? '#16a34a' : '#d97706' }}>
-                      {calculated.roundOffDiffRupees > 0 ? `+₹${calculated.roundOffDiffRupees.toFixed(2)}` : `-₹${Math.abs(calculated.roundOffDiffRupees).toFixed(2)}`}
-                    </span>
-                  </div>
-                )}
-
-                <div
-                  style={{
-                    borderTop: '2px solid #1e293b',
-                    paddingTop: '0.65rem',
-                    marginTop: '0.35rem',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'baseline',
-                  }}
-                >
-                  <strong style={{ fontSize: '1.05rem', color: '#1e293b' }}>Grand Total (RS.)</strong>
-                  <strong style={{ fontSize: '1.35rem', color: '#1e1b4b', letterSpacing: '-0.02em' }}>
-                    ₹{calculated.roundedTotalRupees.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </strong>
-                </div>
-
-                {/* Amount in words */}
-                <div
-                  style={{
-                    background: '#f8fafc',
-                    padding: '0.65rem',
-                    borderRadius: '6px',
-                    fontSize: '0.76rem',
-                    color: '#475569',
-                    fontStyle: 'italic',
-                    lineHeight: 1.4,
-                    border: '1px solid #e2e8f0',
-                  }}
-                >
-                  <strong>Rs. {moneyInWords(calculated.totalPaise)} Only</strong>
-                </div>
-              </div>
+      {/* BRANCH CATALOG PICKER MODAL */}
+      {isProductPickerOpen && (
+        <div className="wholesale-modal-overlay" onClick={() => setIsProductPickerOpen(false)}>
+          <div className="wholesale-modal-box" style={{ width: 'min(760px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
+              <h3 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--ws-primary-hover)' }}>
+                Branch Product Catalog — {activeBranchObj?.name || 'Main'}
+              </h3>
+              <button type="button" className="wholesale-icon-btn" onClick={() => setIsProductPickerOpen(false)}>
+                <X size={15} />
+              </button>
             </div>
 
-            {/* STEP 3: PAYMENT TERMS & SETTLEMENT */}
-            <div
-              style={{
-                background: '#ffffff',
-                borderRadius: '12px',
-                border: '1px solid #e2e8f0',
-                padding: '1.25rem',
-                boxShadow: '0 2px 6px rgba(0,0,0,0.03)',
-              }}
-            >
-              <strong style={{ fontSize: '0.95rem', color: '#1e293b', display: 'block', marginBottom: '0.75rem' }}>
-                Step 3: Payment Terms &amp; Settlement
-              </strong>
+            <input
+              type="text"
+              className="wholesale-input"
+              style={{ marginBottom: '0.75rem' }}
+              placeholder="Search products by name, SKU, or barcode..."
+              value={productSearch}
+              onChange={(e) => setProductSearch(e.target.value)}
+            />
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.5rem', marginBottom: '0.85rem' }}>
-                {[
-                  { id: 'cash', label: 'Cash', icon: Banknote },
-                  { id: 'upi', label: 'UPI / QR', icon: QrCode },
-                  { id: 'cheque', label: 'Cheque / DD', icon: FileText },
-                  { id: 'credit', label: 'Credit (Due)', icon: Clock },
-                ].map((p) => {
-                  const IconComponent = p.icon;
-                  const active = paymentMode === p.id;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`ws-payment-mode-btn ${active ? 'active' : ''}`}
-                      onClick={() => setPaymentMode(p.id as any)}
-                      style={{
-                        padding: '0.5rem',
-                        borderRadius: '8px',
-                        border: active
-                          ? (isSuperAdmin ? '2px solid #49364A' : '2px solid #6d4aff')
-                          : '1px solid #cbd5e1',
-                        background: active
-                          ? (isSuperAdmin ? '#F3EDF3' : '#f5f3ff')
-                          : '#ffffff',
-                        color: active
-                          ? (isSuperAdmin ? '#49364A' : '#6d4aff')
-                          : '#334155',
-                        fontWeight: 600,
-                        fontSize: '0.78rem',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: 'center',
-                        gap: '0.25rem',
-                        transition: 'all 0.15s ease',
-                      }}
-                    >
-                      <IconComponent size={18} strokeWidth={2} />
-                      <span>{p.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Paid Amount (Supports Partial Payment) */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-                <div>
-                  <label className="form-label" style={{ fontWeight: 600, fontSize: '0.8rem', color: '#475569', display: 'block', marginBottom: '0.25rem' }}>
-                    Amount Paid Now (₹) {paymentMode === 'credit' ? '(0 for full credit)' : '(Enter amount for partial settlement)'}
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    className="form-input"
-                    value={paidAmountRupees}
-                    onChange={(e) => setPaidAmountRupees(e.target.value)}
-                    placeholder={paymentMode === 'credit' ? '0.00' : String(calculated.roundedTotalRupees)}
-                    disabled={paymentMode === 'credit'}
-                    style={{ fontWeight: 600, fontSize: '0.95rem' }}
-                  />
-                </div>
-
-                {/* Reference / UTR Number */}
-                <div>
-                  <label className="form-label" style={{ fontWeight: 600, fontSize: '0.8rem', color: '#475569', display: 'block', marginBottom: '0.25rem' }}>
-                    Payment Reference / UTR / Cheque No
-                  </label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={paymentReference}
-                    onChange={(e) => setPaymentReference(e.target.value)}
-                    placeholder="e.g. UTR / IMPS Ref / Cheque No"
-                    style={{ fontSize: '0.82rem' }}
-                  />
-                </div>
-
-                {/* Balance on Credit Indicator */}
-                {balanceOnCredit > 0 && (
-                  <div
-                    style={{
-                      background: '#fffbeb',
-                      border: '1px solid #fde68a',
-                      padding: '0.65rem 0.85rem',
-                      borderRadius: '8px',
-                      fontSize: '0.8rem',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                    }}
-                  >
-                    <span style={{ color: '#92400e', fontWeight: 600 }}>Balance on Account:</span>
-                    <strong style={{ color: '#b45309', fontSize: '0.92rem' }}>₹{balanceOnCredit.toFixed(2)}</strong>
-                  </div>
-                )}
-
-                {/* Credit Limit Exceeded Warning */}
-                {creditStatus?.isExceeded && (
-                  <div
-                    style={{
-                      background: '#fef2f2',
-                      border: '1px solid #fecaca',
-                      padding: '0.65rem 0.85rem',
-                      borderRadius: '8px',
-                      fontSize: '0.78rem',
-                      color: '#991b1b',
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      gap: '0.4rem',
-                    }}
-                  >
-                    <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '1px' }} />
-                    <div>
-                      <strong>Credit Limit Exceeded:</strong> Customer available credit is ₹
-                      {(creditStatus.availableMinor / 100).toFixed(2)}, but requested credit balance is ₹
-                      {balanceOnCredit.toFixed(2)}. Please increase paid amount to continue.
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* GENERATE INVOICE ACTION */}
-              <div style={{ marginTop: '1.25rem' }}>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={handleGenerateInvoice}
-                  disabled={isSubmitting || cart.length === 0 || !selectedCustomer || creditStatus?.isExceeded}
-                  style={{
-                    width: '100%',
-                    padding: '0.9rem',
-                    fontSize: '1rem',
-                    fontWeight: 700,
-                    display: 'flex',
-                    justifyContent: 'center',
-                    alignItems: 'center',
-                    gap: '0.5rem',
-                    background: 'linear-gradient(135deg, #4f46e5 0%, #3730a3 100%)',
-                    boxShadow: '0 4px 12px rgba(79, 70, 229, 0.25)',
-                  }}
-                >
-                  {isSubmitting ? (
-                    <>
-                      <span className="spinner-small" /> Generating A4 Tax Invoice...
-                    </>
+            <div className="wholesale-table-wrap" style={{ maxHeight: '420px', overflowY: 'auto' }}>
+              <table className="wholesale-data-table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>HSN / GST</th>
+                    <th>Live Stock</th>
+                    <th>Wholesale Rate</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {isLoadingStock && effectiveCatalog.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} style={{ textAlign: 'center', padding: '1.5rem' }}>
+                        Loading branch stock...
+                      </td>
+                    </tr>
                   ) : (
-                    <>
-                      <FileCheck size={18} /> Generate Wholesale Invoice ({wholesaleProfile.invoicePrefix || 'WH'})
-                    </>
+                    filteredProducts.map((it) => {
+                      const stock = getLiveStockForItem(it);
+                      const rate =
+                        it.wholesalePriceMinor !== undefined && it.wholesalePriceMinor !== null
+                          ? it.wholesalePriceMinor
+                          : it.priceMinor;
+                      const outOfStock = it.trackStock !== false && stock <= 0;
+                      return (
+                        <tr key={it.id}>
+                          <td>
+                            <div style={{ fontWeight: 700 }}>{it.name}</div>
+                            <div style={{ fontSize: '0.73rem', color: 'var(--ws-text-muted)' }}>
+                              {it.sku || it.barcode || 'No SKU'}
+                            </div>
+                          </td>
+                          <td>
+                            {it.hsn || '—'} · {((it.taxRateBp || 0) / 100).toFixed(0)}%
+                          </td>
+                          <td style={{ fontWeight: 700, color: outOfStock ? 'var(--ws-danger)' : 'var(--ws-success)' }}>
+                            {it.trackStock === false ? 'Unlimited' : `${stock} ${it.unit || 'pcs'}`}
+                          </td>
+                          <td style={{ fontWeight: 700 }}>{formatINR(rate)}</td>
+                          <td style={{ textAlign: 'right' }}>
+                            <button
+                              type="button"
+                              className="wholesale-pill-btn active"
+                              disabled={outOfStock}
+                              onClick={() => handleAddItem(it)}
+                            >
+                              + Add
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
-                </button>
-              </div>
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
+      )}
 
-        {/* QUICK ADD WHOLESALE CUSTOMER MODAL */}
-        {showAddCustomerModal && (
-          <div className="modal-backdrop" style={{ zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <div
-              style={{
-                background: '#ffffff',
-                borderRadius: '14px',
-                padding: '1.75rem',
-                maxWidth: '560px',
-                width: '92%',
-                boxShadow: '0 20px 40px rgba(0,0,0,0.2)',
-                maxHeight: '90vh',
-                overflowY: 'auto',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-                <h3 style={{ margin: 0, fontSize: '1.15rem', color: '#1e293b', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <Users size={18} style={{ color: '#4f46e5' }} /> Add Wholesale B2B Customer
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowAddCustomerModal(false)}
-                  style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#64748b', display: 'flex', alignItems: 'center' }}
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              <form onSubmit={handleSaveNewCustomer} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                <div>
-                  <label className="form-label" style={{ fontWeight: 600, fontSize: '0.82rem', color: '#334155', display: 'block', marginBottom: '0.25rem' }}>
-                    Business / Company Name <span style={{ color: '#ef4444' }}>*</span>
-                  </label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    required
-                    value={newCustomerName}
-                    onChange={(e) => setNewCustomerName(e.target.value)}
-                    placeholder="e.g. RIKHABDAS GULABCHAND FABRICS PVT LTD"
-                  />
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
-                  <div>
-                    <label className="form-label" style={{ fontWeight: 600, fontSize: '0.82rem', color: '#334155', display: 'block', marginBottom: '0.25rem' }}>
-                      Contact Person
-                    </label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      value={newCustomerContact}
-                      onChange={(e) => setNewCustomerContact(e.target.value)}
-                      placeholder="e.g. Mr. Rikhabdas"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="form-label" style={{ fontWeight: 600, fontSize: '0.82rem', color: '#334155', display: 'block', marginBottom: '0.25rem' }}>
-                      Mobile Number <span style={{ color: '#ef4444' }}>*</span>
-                    </label>
-                    <input
-                      type="tel"
-                      className="form-input"
-                      required
-                      value={newCustomerPhone}
-                      onChange={(e) => setNewCustomerPhone(e.target.value)}
-                      placeholder="e.g. 9374708348"
-                    />
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '0.75rem' }}>
-                  <div>
-                    <label className="form-label" style={{ fontWeight: 600, fontSize: '0.82rem', color: '#334155', display: 'block', marginBottom: '0.25rem' }}>
-                      Buyer GSTIN
-                    </label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      maxLength={15}
-                      value={newCustomerGstin}
-                      onChange={(e) => setNewCustomerGstin(e.target.value.toUpperCase())}
-                      placeholder="e.g. 24AAACR9377A1ZH"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="form-label" style={{ fontWeight: 600, fontSize: '0.82rem', color: '#334155', display: 'block', marginBottom: '0.25rem' }}>
-                      Credit Limit (₹)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      className="form-input"
-                      value={newCustomerCreditLimit}
-                      onChange={(e) => setNewCustomerCreditLimit(e.target.value)}
-                      placeholder="e.g. 50000"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="form-label" style={{ fontWeight: 600, fontSize: '0.82rem', color: '#334155', display: 'block', marginBottom: '0.25rem' }}>
-                    Billing Address
-                  </label>
-                  <textarea
-                    className="form-input"
-                    rows={2}
-                    value={newCustomerBillingAddress}
-                    onChange={(e) => setNewCustomerBillingAddress(e.target.value)}
-                    placeholder="e.g. 27 B, Plot No. 45-A, Central Road No. 3, Rg House, Opp. Jd Transport, SURAT"
-                  />
-                </div>
-
-                <div>
-                  <label className="form-label" style={{ fontWeight: 600, fontSize: '0.82rem', color: '#334155', display: 'block', marginBottom: '0.25rem' }}>
-                    Shipping Address (if different from billing)
-                  </label>
-                  <textarea
-                    className="form-input"
-                    rows={2}
-                    value={newCustomerShippingAddress}
-                    onChange={(e) => setNewCustomerShippingAddress(e.target.value)}
-                    placeholder="Delivery destination"
-                  />
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '0.5rem' }}>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => setShowAddCustomerModal(false)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={isSavingCustomer}
-                  >
-                    {isSavingCustomer ? 'Saving Customer...' : 'Create Customer'}
-                  </button>
-                </div>
-              </form>
+      {/* NEW WHOLESALE CUSTOMER MODAL */}
+      {showAddCustomerModal && (
+        <div className="wholesale-modal-overlay" onClick={() => setShowAddCustomerModal(false)}>
+          <div className="wholesale-modal-box" style={{ width: 'min(540px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+              <h3 style={{ margin: 0, fontSize: '1.08rem', color: 'var(--ws-primary-hover)' }}>
+                + New Wholesale B2B Buyer
+              </h3>
+              <button type="button" className="wholesale-icon-btn" onClick={() => setShowAddCustomerModal(false)}>
+                <X size={15} />
+              </button>
             </div>
-          </div>
-        )}
 
-        {/* POST-GENERATION INVOICE PREVIEW MODAL */}
-        {showInvoiceModal && generatedInvoice && (
-          <div className="modal-backdrop" style={{ zIndex: 1100, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <div
-              style={{
-                background: '#ffffff',
-                borderRadius: '14px',
-                padding: '1.5rem',
-                maxWidth: '920px',
-                width: '95%',
-                maxHeight: '94vh',
-                display: 'flex',
-                flexDirection: 'column',
-                boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', borderBottom: '1px solid #f1f5f9', paddingBottom: '0.75rem' }}>
+            <form onSubmit={handleCreateCustomer} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              <div>
+                <label style={{ fontSize: '0.78rem', fontWeight: 700 }}>Company / Business Name *</label>
+                <input className="wholesale-input" required value={newName} onChange={(e) => setNewName(e.target.value)} />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
                 <div>
-                  <h3 style={{ margin: 0, fontSize: '1.2rem', color: '#1e293b', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <CheckCircle2 size={20} style={{ color: '#16a34a' }} /> Wholesale Tax Invoice: {generatedInvoice.number}
-                  </h3>
-                  <div style={{ fontSize: '0.82rem', color: '#16a34a', fontWeight: 600, marginTop: '2px' }}>
-                    Total: ₹{(generatedInvoice.totalMinor / 100).toFixed(2)} · Traditional A4 Tax Invoice Format
-                  </div>
+                  <label style={{ fontSize: '0.78rem', fontWeight: 700 }}>Contact Person</label>
+                  <input className="wholesale-input" value={newContact} onChange={(e) => setNewContact(e.target.value)} />
                 </div>
-
-                <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      window.open(`/api/invoices/${generatedInvoice.id}/print?paper=wholesale_a4&autoprint=true`, '_blank');
-                    }}
-                    className="btn btn-primary"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '0.4rem',
-                      padding: '0.5rem 1rem',
-                      fontSize: '0.88rem',
-                    }}
-                  >
-                    <Printer size={16} /> Print A4 Invoice
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isDownloadingPdf}
-                    onClick={() => handleDownloadInvoice(generatedInvoice.id, generatedInvoice.number)}
-                    className="btn btn-secondary"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '0.4rem',
-                      padding: '0.5rem 1rem',
-                      fontSize: '0.88rem',
-                      opacity: isDownloadingPdf ? 0.7 : 1,
-                      cursor: isDownloadingPdf ? 'not-allowed' : 'pointer',
-                    }}
-                    title="Download Wholesale A4 Tax Invoice PDF"
-                  >
-                    <Download size={16} /> {isDownloadingPdf ? 'Downloading PDF...' : 'Download Invoice'}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowInvoiceModal(false)}
-                    style={{
-                      background: '#f1f5f9',
-                      border: '1px solid #cbd5e1',
-                      borderRadius: '8px',
-                      padding: '0.5rem 0.85rem',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '0.35rem',
-                    }}
-                  >
-                    <X size={15} /> Close
-                  </button>
+                <div>
+                  <label style={{ fontSize: '0.78rem', fontWeight: 700 }}>Phone *</label>
+                  <input className="wholesale-input" required value={newPhone} onChange={(e) => setNewPhone(e.target.value)} />
                 </div>
               </div>
-
-              {/* Live A4 Print Frame */}
-              <div style={{ flex: 1, minHeight: '520px', background: '#f8fafc', borderRadius: '8px', overflow: 'hidden', border: '1px solid #e2e8f0' }}>
-                <iframe
-                  src={`/api/invoices/${generatedInvoice.id}/print?paper=wholesale_a4`}
-                  title="Wholesale Tax Invoice"
-                  style={{ width: '100%', height: '100%', minHeight: '520px', border: 'none' }}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+                <div>
+                  <label style={{ fontSize: '0.78rem', fontWeight: 700 }}>Email</label>
+                  <input type="email" className="wholesale-input" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.78rem', fontWeight: 700 }}>15-Char GSTIN</label>
+                  <input
+                    className="wholesale-input"
+                    maxLength={15}
+                    placeholder="33AAACT1234A1Z8"
+                    value={newGstin}
+                    onChange={(e) => setNewGstin(e.target.value.toUpperCase())}
+                  />
+                </div>
+              </div>
+              <div>
+                <label style={{ fontSize: '0.78rem', fontWeight: 700 }}>Credit Limit (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  className="wholesale-input"
+                  placeholder="0 for unlimited"
+                  value={newCreditLimit}
+                  onChange={(e) => setNewCreditLimit(e.target.value)}
                 />
               </div>
+              <div>
+                <label style={{ fontSize: '0.78rem', fontWeight: 700 }}>Billing Address</label>
+                <textarea rows={2} className="wholesale-input" value={newBillingAddr} onChange={(e) => setNewBillingAddr(e.target.value)} />
+              </div>
+              <div>
+                <label style={{ fontSize: '0.78rem', fontWeight: 700 }}>Shipping Address</label>
+                <textarea rows={2} className="wholesale-input" value={newShippingAddr} onChange={(e) => setNewShippingAddr(e.target.value)} />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.4rem' }}>
+                <button type="button" className="wholesale-icon-btn" onClick={() => setShowAddCustomerModal(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="wholesale-pill-btn active" disabled={isSavingCustomer}>
+                  {isSavingCustomer ? 'Saving...' : 'Save Wholesale Buyer'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* INVOICE SUCCESS MODAL (Print Thermal 80mm, Print A4, Download PDF, WhatsApp Share) */}
+      {generatedInvoice && (
+        <div className="wholesale-modal-overlay" onClick={() => setGeneratedInvoice(null)}>
+          <div
+            className="wholesale-modal-box"
+            style={{ width: 'min(940px, 100%)', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--ws-success)', display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <CheckCircle2 size={20} /> Wholesale Tax Invoice {generatedInvoice.number} Generated
+                </h3>
+                <div style={{ fontSize: '0.82rem', color: 'var(--ws-text-muted)', marginTop: 2 }}>
+                  Buyer: <strong>{generatedInvoice.customerName}</strong> · Grand Total:{' '}
+                  <strong>{formatINR(generatedInvoice.totalMinor)}</strong>
+                  {generatedInvoice.balanceMinor > 0 && ` · Balance Due: ${formatINR(generatedInvoice.balanceMinor)}`}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                <button
+                  type="button"
+                  className="wholesale-icon-btn"
+                  onClick={() => window.open(`/api/wholesale/invoices/${generatedInvoice.id}/print?paper=thermal80&autoprint=true`, '_blank')}
+                >
+                  <Printer size={14} /> Print Thermal 80mm
+                </button>
+                <button
+                  type="button"
+                  className="wholesale-pill-btn active"
+                  onClick={() => window.open(`/api/wholesale/invoices/${generatedInvoice.id}/print?paper=wholesale_a4&autoprint=true`, '_blank')}
+                >
+                  <Printer size={14} /> Print A4
+                </button>
+                <button
+                  type="button"
+                  className="wholesale-icon-btn"
+                  disabled={isDownloadingPdf}
+                  onClick={() => handleDownloadPdf(generatedInvoice.id, generatedInvoice.number)}
+                >
+                  <Download size={14} /> {isDownloadingPdf ? 'Downloading...' : 'Download PDF'}
+                </button>
+                <button type="button" className="wholesale-icon-btn" onClick={() => setGeneratedInvoice(null)}>
+                  <X size={14} /> Close
+                </button>
+              </div>
+            </div>
+
+            {/* WhatsApp Share Bar */}
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: '0.6rem',
+                padding: '0.65rem 0.85rem',
+                background: '#ecfdf5',
+                border: '1px solid #a7f3d0',
+                borderRadius: '10px',
+              }}
+            >
+              <Share2 size={15} style={{ color: '#047857' }} />
+              <strong style={{ fontSize: '0.82rem', color: '#047857' }}>WhatsApp Share:</strong>
+              <input
+                type="tel"
+                className="wholesale-input"
+                style={{ width: '170px', background: '#fff' }}
+                placeholder="10-digit WhatsApp #"
+                value={whatsappPhone}
+                onChange={(e) => setWhatsappPhone(e.target.value)}
+              />
+              <button
+                type="button"
+                className="wholesale-pill-btn active"
+                style={{ background: '#047857', borderColor: '#047857' }}
+                disabled={isSendingWhatsapp}
+                onClick={handleWhatsappShare}
+              >
+                {isSendingWhatsapp ? 'Opening...' : 'Send via WhatsApp'}
+              </button>
+            </div>
+
+            {/* Live A4 Invoice Preview */}
+            <div style={{ height: '500px', border: '1px solid var(--ws-border)', borderRadius: '10px', overflow: 'hidden' }}>
+              <iframe
+                src={`/api/wholesale/invoices/${generatedInvoice.id}/print?paper=wholesale_a4`}
+                title={`Wholesale Invoice ${generatedInvoice.number}`}
+                style={{ width: '100%', height: '100%', border: 'none' }}
+              />
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

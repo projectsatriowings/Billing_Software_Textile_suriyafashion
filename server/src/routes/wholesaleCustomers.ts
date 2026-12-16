@@ -47,9 +47,15 @@ export function registerWholesaleCustomers(r: Router) {
     let sql = `
       SELECT
         wc.*,
-        COALESCE(
-          (SELECT SUM(i.balance_minor) FROM invoices i WHERE (i.wholesale_customer_id = wc.id OR i.party_id = wc.id) AND i.tenant_id = wc.tenant_id AND i.status = 'posted'),
-          0
+        (
+          COALESCE(
+            (SELECT SUM(wi.balance_minor) FROM wholesale_invoices wi WHERE wi.wholesale_customer_id = wc.id AND wi.tenant_id = wc.tenant_id AND wi.status = 'posted' AND wi.kind = 'sale'),
+            0
+          ) +
+          COALESCE(
+            (SELECT SUM(i.balance_minor) FROM invoices i WHERE (i.wholesale_customer_id = wc.id OR i.party_id = wc.id) AND i.tenant_id = wc.tenant_id AND i.status = 'posted' AND i.kind = 'sale' AND NOT EXISTS (SELECT 1 FROM wholesale_invoices wi2 WHERE wi2.id = i.id)),
+            0
+          )
         )::bigint AS unpaid_invoices_minor
       FROM wholesale_customers wc
       WHERE wc.tenant_id = ?
@@ -82,9 +88,15 @@ export function registerWholesaleCustomers(r: Router) {
     const row = await ctx.db.one(
       `SELECT
         wc.*,
-        COALESCE(
-          (SELECT SUM(i.balance_minor) FROM invoices i WHERE (i.wholesale_customer_id = wc.id OR i.party_id = wc.id) AND i.tenant_id = wc.tenant_id AND i.status = 'posted'),
-          0
+        (
+          COALESCE(
+            (SELECT SUM(wi.balance_minor) FROM wholesale_invoices wi WHERE wi.wholesale_customer_id = wc.id AND wi.tenant_id = wc.tenant_id AND wi.status = 'posted' AND wi.kind = 'sale'),
+            0
+          ) +
+          COALESCE(
+            (SELECT SUM(i.balance_minor) FROM invoices i WHERE (i.wholesale_customer_id = wc.id OR i.party_id = wc.id) AND i.tenant_id = wc.tenant_id AND i.status = 'posted' AND i.kind = 'sale' AND NOT EXISTS (SELECT 1 FROM wholesale_invoices wi2 WHERE wi2.id = i.id)),
+            0
+          )
         )::bigint AS unpaid_invoices_minor
       FROM wholesale_customers wc
       WHERE wc.id = ? AND wc.tenant_id = ?`,
@@ -329,10 +341,15 @@ export function registerWholesaleCustomers(r: Router) {
     if (!existing) throw notFound('Wholesale customer not found');
 
     // Check if invoices are attached
-    const hasInvoices = await ctx.db.one(
+    const hasWholesaleInvoices = await ctx.db.one(
+      'SELECT 1 FROM wholesale_invoices WHERE tenant_id = ? AND wholesale_customer_id = ? LIMIT 1',
+      [tenantId, existing.id]
+    );
+    const hasLegacyInvoices = hasWholesaleInvoices ? null : await ctx.db.one(
       'SELECT 1 FROM invoices WHERE tenant_id = ? AND (wholesale_customer_id = ? OR party_id = ?) LIMIT 1',
       [tenantId, existing.id, existing.id]
     );
+    const hasInvoices = Boolean(hasWholesaleInvoices || hasLegacyInvoices);
 
     if (hasInvoices) {
       // Soft-delete to preserve invoice audit trails

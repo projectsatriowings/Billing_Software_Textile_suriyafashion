@@ -165,10 +165,14 @@ import { fileToOptimizedDataUrl, resolveDriveImageUrl, isGoogleDriveUrl, handleP
 import { BulkImportModal } from './components/BulkImportModal';
 import { SupplierInvoiceConverterModal } from './components/supplierInvoice/SupplierInvoiceConverterModal';
 import { WholesaleBillingView } from './components/wholesale/WholesaleBillingView';
+import { WholesaleInvoicesView } from './components/wholesale/WholesaleInvoicesView';
+import { WholesaleSalesAnalysisView } from './components/wholesale/WholesaleSalesAnalysisView';
 import {
   Warehouse,
   LayoutDashboard,
   ShoppingCart,
+  BookOpen,
+  TrendingUp,
   Clock,
   Package,
   Tag,
@@ -329,10 +333,16 @@ export const HIDE_BUSINESS_BAR_ROUTES = [
   '/user-management',
   '/gst-import-export',
   '/gst-filing-history',
+  '/wholesale',
+  '/wholesale-invoices',
+  '/wholesale-analysis',
 ];
 
 export const HIDE_BUSINESS_BAR_TABS = new Set([
   'shifts',
+  'wholesale',
+  'wholesale-invoices',
+  'wholesale-analysis',
   'items',
   'categories',
   'inventory',
@@ -382,12 +392,16 @@ export const PAGE_TITLES: Record<string, string> = {
   '/receivables': 'Accounts & Finance',
   '/reports': 'Accounts & Finance',
   '/wholesale': 'Wholesale Billing & B2B Tax Invoices',
+  '/wholesale-invoices': 'Wholesale Invoices',
+  '/wholesale-analysis': 'Wholesale Sales Analysis',
   '/settings': 'Business Configuration & Settings',
 };
 
 export const TAB_PAGE_TITLES: Record<string, string> = {
   'settings': 'Business Configuration & Settings',
   'wholesale': 'Wholesale Billing & B2B Tax Invoices',
+  'wholesale-invoices': 'Wholesale Invoices',
+  'wholesale-analysis': 'Wholesale Sales Analysis',
   'shifts': 'Cashier Shifts & Day-End Closing',
   'inventory': 'Inventory Hub',
   'items': 'Product Catalogue',
@@ -760,6 +774,8 @@ export function App() {
     | 'dashboard'
     | 'pos'
     | 'wholesale'
+    | 'wholesale-invoices'
+    | 'wholesale-analysis'
     | 'shifts'
     | 'items'
     | 'categories'
@@ -855,6 +871,25 @@ export function App() {
   }, [user?.role, activeTabRaw]);
 
   // Collapsible sidebar accordion sections
+  const isWholesaleTabActive = [
+    'wholesale',
+    'wholesale-invoices',
+    'wholesale-analysis',
+  ].includes(activeTab);
+
+  const [isWholesaleOpen, setIsWholesaleOpen] = useState<boolean>(() => isWholesaleTabActive);
+  const prevWholesaleTabActiveRef = useRef(isWholesaleTabActive);
+  useEffect(() => {
+    if (isWholesaleTabActive && !prevWholesaleTabActiveRef.current) {
+      setIsWholesaleOpen(true);
+    }
+    prevWholesaleTabActiveRef.current = isWholesaleTabActive;
+  }, [isWholesaleTabActive]);
+
+  const handleWholesaleClick = () => {
+    setIsWholesaleOpen((prev) => !prev);
+  };
+
   const isAccountsTabActive = [
     'invoices',
     'purchases',
@@ -2962,6 +2997,31 @@ export function App() {
     }, duration);
   }, [dismissToast]);
 
+  // Silent thermal receipt printing (A2Z desktop app only). Browsers and older desktop installs
+  // do not have printInvoiceSilently, so for them this does nothing and the manual button is used.
+  const autoPrintedInvoiceIdsRef = useRef<Set<string>>(new Set());
+  const canSilentPrintReceipt = (): boolean =>
+    typeof (window as any).electronAPI?.printInvoiceSilently === 'function';
+  const silentPrintThermalReceipt = useCallback(async (invoiceId: string, opts: { reprint?: boolean } = {}) => {
+    const electronApi = (window as any).electronAPI;
+    if (!invoiceId || typeof electronApi?.printInvoiceSilently !== 'function') return false;
+    if (!opts.reprint) {
+      if (autoPrintedInvoiceIdsRef.current.has(invoiceId)) return true;
+      autoPrintedInvoiceIdsRef.current.add(invoiceId);
+    }
+    try {
+      const result = await electronApi.printInvoiceSilently({ invoiceId, paper: 'thermal80', reprint: Boolean(opts.reprint) });
+      if (result && result.success === false) {
+        showToast(`Receipt not printed: ${result.error || 'printer error'}. Use "Print Thermal Receipt".`, 'error');
+        return false;
+      }
+      return true;
+    } catch (err: any) {
+      showToast(`Receipt not printed: ${err?.message || 'printer error'}. Use "Print Thermal Receipt".`, 'error');
+      return false;
+    }
+  }, [showToast]);
+
   // Developer Mode Inactivity Auto-Lock (15 minutes of inactivity)
   useEffect(() => {
     if (!isDeveloperMode) return;
@@ -2993,7 +3053,9 @@ export function App() {
     dashboard: 'dashboard',
     pos: 'pos',
     shifts: 'shifts',
-    wholesale: 'wholesale',
+    wholesale: 'wholesale.billing',
+    'wholesale-invoices': 'wholesale.invoices',
+    'wholesale-analysis': 'wholesale.analysis',
     notifications: 'notifications',
     items: 'items',
     categories: 'categories',
@@ -3237,7 +3299,15 @@ export function App() {
       } catch (err: any) {
         const status = err?.status || err?.statusCode;
         const msg = String(err?.message || '').toLowerCase();
-        if (status === 401 || status === 403 || msg.includes('unauthorized') || msg.includes('invalid token') || msg.includes('jwt expired')) {
+        if (
+          status === 401 ||
+          status === 403 ||
+          !getToken() ||
+          msg.includes('unauthorized') ||
+          msg.includes('please sign in again') ||
+          msg.includes('invalid token') ||
+          msg.includes('jwt expired')
+        ) {
           clearToken();
           persistAuthUserShop(null, null);
           setUser(null);
@@ -3257,7 +3327,18 @@ export function App() {
         setLoading(false);
       }
     };
+    const handleAuthRequired = () => {
+      clearToken();
+      persistAuthUserShop(null, null);
+      setUser(null);
+      setShop(null);
+      setView('login');
+    };
+    window.addEventListener('auth_required', handleAuthRequired);
     initAuth();
+    return () => {
+      window.removeEventListener('auth_required', handleAuthRequired);
+    };
   }, []);
 
   const initSettingsForm = (s: Shop) => {
@@ -3342,45 +3423,48 @@ export function App() {
 
   // Dynamically update website favicon and browser tab title to match store brand
   useEffect(() => {
-    // 1. Dynamic Favicon - force cache busting and eliminate any stale SVG links
-    const targetUrl = shop?.logoUrl || '/icon.png?v=20261123c';
+    // 1. Dynamic Favicon - always use Atriowing dark/light favicons
+    const appleTargetUrl = '/icon.png?v=20261212k';
 
-    // Remove any conflicting old icon tags (including stale SVG links)
-    try {
-      const existingIcons = document.querySelectorAll("link[rel*='icon'], link[type='image/svg+xml']");
-      existingIcons.forEach((el) => el.remove());
-    } catch { }
+    const applyFavicons = () => {
+      try {
+        const existingIcons = document.querySelectorAll("link[rel*='icon'], link[type='image/svg+xml']");
+        existingIcons.forEach((el) => el.remove());
+      } catch { }
 
-    const newFavicon = document.createElement('link');
-    newFavicon.id = 'app-favicon';
-    newFavicon.rel = 'icon';
-    newFavicon.type = 'image/png';
-    newFavicon.setAttribute('sizes', 'any');
-    newFavicon.href = targetUrl;
-    document.head.appendChild(newFavicon);
+      const isDark = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const activeFavicon = document.createElement('link');
+      activeFavicon.id = 'app-favicon';
+      activeFavicon.rel = 'icon';
+      activeFavicon.type = 'image/png';
+      activeFavicon.setAttribute('sizes', 'any');
+      activeFavicon.href = isDark ? '/favicon-dark.png?v=20261212k' : '/favicon-light.png?v=20261212k';
+      document.head.appendChild(activeFavicon);
 
-    const newShortcut = document.createElement('link');
-    newShortcut.rel = 'shortcut icon';
-    newShortcut.type = 'image/x-icon';
-    newShortcut.href = `/favicon.ico?v=20261123c`;
-    document.head.appendChild(newShortcut);
+      // 2. Apple Touch Icon (mobile homescreen)
+      let appleIcon = document.getElementById('app-apple-touch-icon') as HTMLLinkElement | null;
+      if (!appleIcon) {
+        appleIcon = document.createElement('link');
+        appleIcon.id = 'app-apple-touch-icon';
+        appleIcon.rel = 'apple-touch-icon';
+        document.head.appendChild(appleIcon);
+      }
+      appleIcon.href = appleTargetUrl;
+    };
 
-    // 2. Apple Touch Icon (mobile homescreen)
-    let appleIcon = document.getElementById('app-apple-touch-icon') as HTMLLinkElement | null;
-    if (!appleIcon) {
-      appleIcon = document.createElement('link');
-      appleIcon.id = 'app-apple-touch-icon';
-      appleIcon.rel = 'apple-touch-icon';
-      document.head.appendChild(appleIcon);
-    }
-    appleIcon.href = targetUrl;
+    applyFavicons();
+    const mql = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    mql?.addEventListener?.('change', applyFavicons);
 
     // 3. Dynamic Browser Tab Title
     if (shop?.name) {
       document.title = `${shop.name} | Cloud POS & Billing`;
     } else {
-      document.title = 'Adaptive Billing | India-First Cloud POS & GST Invoicing';
+      document.title = 'Atriowing Billing Software';
     }
+    return () => {
+      mql?.removeEventListener?.('change', applyFavicons);
+    };
   }, [shop?.logoUrl, shop?.name]);
 
 
@@ -4874,9 +4958,38 @@ export function App() {
     }
     lastDesktopScanTimeRef.current[clean] = now;
 
-    // 1. Match item in memory by exact barcode, stripped barcode, no-leading-zero barcode, 12 vs 13-digit EAN, prefix/suffix, or SKU
+    // 1. Match item in memory by exact variant barcode/SKU first, then product barcode/SKU
     const cleanNoZero = clean.replace(/^0+/, '');
     const catalog = itemsRef.current.length > 0 ? itemsRef.current : items;
+
+    const findMatchingVariant = (it: Item) => {
+      if (!it.variants || it.variants.length === 0) return null;
+      return it.variants.find((v) => {
+        if (!v) return false;
+        const vBc = (v.barcode || '').trim().replace(/[\s\-]/g, '');
+        const vBcNoZero = vBc.replace(/^0+/, '');
+        if (vBc && (vBc === clean || (cleanNoZero && vBcNoZero === cleanNoZero))) return true;
+        if (v.sku && (v.sku.trim().toLowerCase() === rawClean.toLowerCase() || v.sku.trim().replace(/[\s\-]/g, '').toLowerCase() === clean.toLowerCase())) return true;
+        return false;
+      }) || null;
+    };
+
+    for (const it of catalog) {
+      if (!it || it.active === false) continue;
+      const mv = findMatchingVariant(it);
+      if (mv) {
+        if (mv.active === false || (it.trackStock !== false && (mv.stockMilli ?? 0) <= 0)) {
+          playAlertTone();
+          showToast(`⚠️ "${it.name}${mv.size ? ` (${mv.size})` : ''}" is inactive / out of stock and cannot be billed.`, 'warning');
+          return;
+        }
+        setActiveTab('pos');
+        handleSelectVariantFromPicker(mv, 1, it);
+        showToast(`🛒 Scanned: ${it.name}${mv.size ? ` (${mv.size})` : ''} (+1 in cart)`);
+        return;
+      }
+    }
+
     let matched = catalog.find((it) => {
       if (!it) return false;
       const itBc = (it.barcode || '').trim().replace(/[\s\-]/g, '');
@@ -4958,7 +5071,8 @@ export function App() {
               stockMilli: match.stock_milli,
               active: true,
             };
-            handleSelectVariantFromPicker(varObj);
+            handleSelectVariantFromPicker(varObj, 1, parentItem);
+            showToast(`🛒 Scanned: ${parentItem.name}${varObj.size ? ` (${varObj.size})` : ''} (+1 in cart)`);
             return;
           }
         }
@@ -4977,6 +5091,17 @@ export function App() {
       setActiveTab('pos');
 
       if (matched.itemType === 'variant') {
+        const matchedVar = findMatchingVariant(matched);
+        if (matchedVar) {
+          if (matchedVar.active === false || (matched.trackStock !== false && (matchedVar.stockMilli ?? 0) <= 0)) {
+            playAlertTone();
+            showToast(`⚠️ "${matched.name}${matchedVar.size ? ` (${matchedVar.size})` : ''}" is inactive / out of stock and cannot be billed.`, 'warning');
+            return;
+          }
+          handleSelectVariantFromPicker(matchedVar, 1, matched);
+          showToast(`🛒 Scanned: ${matched.name}${matchedVar.size ? ` (${matchedVar.size})` : ''} (+1 in cart)`);
+          return;
+        }
         setVariantPickerItem(matched);
         setVariantPickerCurrentVarId(null);
         setVariantPickerMode('add_to_cart');
@@ -5316,34 +5441,22 @@ export function App() {
     return normalCartItems.reduce((acc, c) => acc + c.item.priceMinor * c.qty, 0);
   }, [normalCartItems]);
 
-  const newItemsTaxMinor = useMemo(() => {
-    return normalCartItems.reduce((acc, c) => {
-      const taxable = c.item.priceMinor * c.qty;
-      const tax = Math.round((taxable * (c.item.taxRateBp || 0)) / 10000);
-      return acc + tax;
-    }, 0);
-  }, [normalCartItems]);
+  const newItemsTaxMinor = 0;
 
-  const newItemsSubtotalMinor = newItemsTaxableMinor + newItemsTaxMinor;
-  const newItemsCgstMinor = Math.floor(newItemsTaxMinor / 2);
-  const newItemsSgstMinor = newItemsTaxMinor - newItemsCgstMinor;
+  const newItemsSubtotalMinor = newItemsTaxableMinor;
+  const newItemsCgstMinor = 0;
+  const newItemsSgstMinor = 0;
 
   // Cart Taxable & Taxes for General POS or Exchange
   const cartTaxableMinor = isExchangeActive
     ? newItemsTaxableMinor
     : cart.reduce((acc, c) => acc + c.item.priceMinor * c.qty, 0);
 
-  const cartTaxMinor = isExchangeActive
-    ? newItemsTaxMinor
-    : cart.reduce((acc, c) => {
-      const taxable = c.item.priceMinor * c.qty;
-      const tax = Math.round((taxable * (c.item.taxRateBp || 0)) / 10000);
-      return acc + tax;
-    }, 0);
+  const cartTaxMinor = 0;
 
-  const cartCgstMinor = isExchangeActive ? newItemsCgstMinor : Math.floor(cartTaxMinor / 2);
-  const cartSgstMinor = isExchangeActive ? newItemsSgstMinor : cartTaxMinor - cartCgstMinor;
-  const cartSubtotalMinor = cartTaxableMinor + cartTaxMinor;
+  const cartCgstMinor = 0;
+  const cartSgstMinor = 0;
+  const cartSubtotalMinor = cartTaxableMinor;
   const cartTotalMinor = cartSubtotalMinor;
   const percentDiscountMinor = Math.round((cartTotalMinor * appliedDiscountPercent) / 100);
   const maxPointsDiscountMinor = Math.max(0, cartTotalMinor - percentDiscountMinor);
@@ -6655,7 +6768,7 @@ export function App() {
             qtyMilli: Math.round(c.qty * 1000),
             priceMinor: Math.round(c.item.priceMinor),
             discountMinor: (promoEvalResult?.lineDiscounts[idx] || 0) + lineOfferDiscount,
-            taxRateBp: Math.round(c.item.taxRateBp || 0),
+            taxRateBp: 0,
             inclusive: false,
             unit: c.item.unit,
             hsn: c.item.hsn,
@@ -6770,7 +6883,7 @@ export function App() {
           qtyMilli: Math.round(c.qty * 1000),
           priceMinor: Math.round(c.item.priceMinor),
           discountMinor: (promoEvalResult?.lineDiscounts[idx] || 0) + lineOfferDiscount,
-          taxRateBp: Math.round(c.item.taxRateBp || 0),
+          taxRateBp: 0,
           inclusive: false,
           unit: c.item.unit,
           hsn: c.item.hsn,
@@ -6930,6 +7043,9 @@ export function App() {
         setSuccessShareNote('');
         setSuccessPhoneError('');
         setShowWalkinWhatsapp(false);
+
+        // Print the thermal receipt immediately (desktop app), keeping the Bill Created popup open.
+        if (res.invoiceId) void silentPrintThermalReceipt(res.invoiceId);
       }
     } catch (err: any) {
       console.error('Checkout error:', err);
@@ -7283,7 +7399,13 @@ export function App() {
             const exactBarcodeOrSku = items.find(
               (it) =>
                 (it.barcode && it.barcode.trim().replace(/[\s\-]/g, '') === qClean) ||
-                (it.sku && it.sku.trim().toLowerCase() === qLower)
+                (it.sku && it.sku.trim().toLowerCase() === qLower) ||
+                (it.variants &&
+                  it.variants.some(
+                    (v) =>
+                      (v.barcode && v.barcode.trim().replace(/[\s\-]/g, '') === qClean) ||
+                      (v.sku && v.sku.trim().toLowerCase() === qLower)
+                  ))
             );
             if (exactBarcodeOrSku) {
               handleBarcodeScanned(q);
@@ -7846,9 +7968,48 @@ export function App() {
     setItemFormBarcode(item.barcode || '');
     setItemFormHsn(item.hsn || '');
     setItemFormUnit(item.unit || 'pcs');
-    setItemFormCategoryId(item.categoryId || '');
-    setItemFormCategory(item.category || item.categoryName || '');
-    setItemFormSubcategoryId(item.subcategoryId || '');
+    let resolvedCatId = item.categoryId || '';
+    let resolvedCatName = item.category || item.categoryName || '';
+    let resolvedSubcatId = item.subcategoryId || '';
+
+    const byCatId = resolvedCatId ? categoriesList.find((c) => c.id === resolvedCatId) : undefined;
+    const bySubcatId = resolvedSubcatId ? categoriesList.find((c) => c.id === resolvedSubcatId) : undefined;
+
+    if (bySubcatId) {
+      resolvedSubcatId = bySubcatId.id;
+      const parentCat = bySubcatId.parentId ? categoriesList.find((c) => c.id === bySubcatId.parentId) : byCatId;
+      if (parentCat) {
+        resolvedCatId = parentCat.id;
+        resolvedCatName = parentCat.name;
+      }
+    } else if (byCatId) {
+      if (byCatId.parentId) {
+        resolvedSubcatId = byCatId.id;
+        const parentCat = categoriesList.find((c) => c.id === byCatId.parentId);
+        resolvedCatId = parentCat ? parentCat.id : byCatId.parentId;
+        resolvedCatName = parentCat ? parentCat.name : (byCatId.parentName || resolvedCatName);
+      } else {
+        resolvedCatId = byCatId.id;
+        resolvedCatName = byCatId.name;
+      }
+    } else if (!resolvedCatId && resolvedCatName) {
+      const byName = categoriesList.find((c) => c.name.toLowerCase() === resolvedCatName.trim().toLowerCase());
+      if (byName) {
+        if (byName.parentId) {
+          resolvedSubcatId = resolvedSubcatId || byName.id;
+          const parentCat = categoriesList.find((c) => c.id === byName.parentId);
+          resolvedCatId = parentCat ? parentCat.id : byName.parentId;
+          resolvedCatName = parentCat ? parentCat.name : (byName.parentName || resolvedCatName);
+        } else {
+          resolvedCatId = byName.id;
+          resolvedCatName = byName.name;
+        }
+      }
+    }
+
+    setItemFormCategoryId(resolvedCatId);
+    setItemFormCategory(resolvedCatName);
+    setItemFormSubcategoryId(resolvedSubcatId);
     setItemFormProductType((item.productType as 'Retail' | 'Wholesale') || 'Retail');
     const isVar = (item.itemType as any) === 'variant';
     setItemFormItemType(isVar ? 'variant' : 'simple');
@@ -8047,11 +8208,12 @@ export function App() {
     }
     if (togglingItemId === item.id) return;
 
-    const prevActive = item.active !== false && !(item.trackStock !== false && (item.currentStockMilli ?? 0) <= 0);
+    const effectiveStockMilli = item.totalStockMilli ?? item.currentStockMilli ?? 0;
+    const prevActive = item.active !== false && !(item.trackStock !== false && effectiveStockMilli <= 0);
     const newActive = !prevActive;
 
     // Prevent manually activating a product that has zero stock
-    if (newActive && item.trackStock !== false && (item.currentStockMilli ?? 0) <= 0) {
+    if (newActive && item.trackStock !== false && effectiveStockMilli <= 0) {
       playAlertTone();
       showToast(`Cannot activate "${item.name}" with 0 stock. Please restock the product first.`, 'warning');
       return;
@@ -9697,19 +9859,78 @@ export function App() {
                 </button>
               )}
 
-              {/* 2b. Wholesale Billing (Traditional A4 Tax Invoices) - STRICTLY ADMIN ONLY */}
+              {/* 2b. Wholesale Parent Accordion with 3 Sub-Modules - STRICTLY ADMIN / MANAGER */}
               {user?.role !== 'cashier' && isModuleVisible('wholesale') && (
-                <button
-                  type="button"
-                  className={`sidebar-nav-item ${activeTab === 'wholesale' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('wholesale')}
-                  title="Wholesale Billing (B2B Tax Invoices)"
-                >
-                  <span className="nav-icon">
-                    <Warehouse size={20} strokeWidth={2.2} />
-                  </span>
-                  <span className="nav-text">Wholesale Billing</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className={`sidebar-nav-item ${isWholesaleTabActive ? 'has-active-child' : ''} ${isWholesaleOpen && !isWholesaleTabActive ? 'open-highlight' : ''}`}
+                    onClick={() => {
+                      if (isSidebarCollapsed) {
+                        setIsSidebarCollapsed(false);
+                      }
+                      handleWholesaleClick();
+                    }}
+                    aria-expanded={isWholesaleOpen}
+                    title="Wholesale (B2B Billing, Wholesale Invoices, Sales Analysis)"
+                  >
+                    <span className="nav-icon">
+                      <Warehouse size={20} strokeWidth={2.2} />
+                    </span>
+                    <span className="nav-text">Wholesale</span>
+                    <span className="nav-right-slot">
+                      <span className={`sidebar-chevron ${isWholesaleOpen ? 'open' : ''}`} aria-hidden="true">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                          <polyline points="6 9 12 15 18 9" />
+                        </svg>
+                      </span>
+                    </span>
+                  </button>
+
+                  {!isSidebarCollapsed && isWholesaleOpen && (
+                    <div className="sidebar-sub-items">
+                      {isModuleVisible('wholesale.billing') && (
+                        <button
+                          type="button"
+                          className={`sidebar-nav-item ${activeTab === 'wholesale' ? 'active' : ''}`}
+                          onClick={() => setActiveTab('wholesale')}
+                          title="Wholesale Billing"
+                        >
+                          <span className="nav-icon">
+                            <ShoppingCart size={16} strokeWidth={2.2} />
+                          </span>
+                          <span className="nav-text">Wholesale Billing</span>
+                        </button>
+                      )}
+                      {isModuleVisible('wholesale.invoices') && (
+                        <button
+                          type="button"
+                          className={`sidebar-nav-item ${activeTab === 'wholesale-invoices' ? 'active' : ''}`}
+                          onClick={() => setActiveTab('wholesale-invoices')}
+                          title="Wholesale Invoices"
+                        >
+                          <span className="nav-icon">
+                            <BookOpen size={16} strokeWidth={2.2} />
+                          </span>
+                          <span className="nav-text">Wholesale Invoices</span>
+                        </button>
+                      )}
+                      {isModuleVisible('wholesale.analysis') && (
+                        <button
+                          type="button"
+                          className={`sidebar-nav-item ${activeTab === 'wholesale-analysis' ? 'active' : ''}`}
+                          onClick={() => setActiveTab('wholesale-analysis')}
+                          title="Wholesale Sales Analysis"
+                        >
+                          <span className="nav-icon">
+                            <TrendingUp size={16} strokeWidth={2.2} />
+                          </span>
+                          <span className="nav-text">Sales Analysis</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
 
               {/* 3. Cashier Shifts: ONLY for Cashier */}
@@ -9736,32 +9957,6 @@ export function App() {
                 </button>
               )}
 
-              {/* 3b. Notifications & Shift Alerts: Strictly Super Admin & Store Manager */}
-              {user.role !== 'cashier' && isModuleVisible('notifications') && (
-                <button
-                  type="button"
-                  className={`sidebar-nav-item ${activeTab === 'notifications' ? 'active' : ''} ${unreadShiftNotifCount > 0 ? 'has-badge' : ''}`}
-                  onClick={() => setActiveTab('notifications')}
-                  title={`Notifications & Shift Alerts (${unreadShiftNotifCount > 0 ? `${unreadShiftNotifCount} unread` : `${shiftNotifications.length} alerts`})`}
-                >
-                  <span className="nav-icon">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
-                      <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
-                    </svg>
-                  </span>
-                  <span className="nav-text">Notifications</span>
-                  <span className="nav-right-slot">
-                    {unreadShiftNotifCount > 0 ? (
-                      <span className="nav-count-badge notif-alert-badge" style={{ background: 'var(--primary, #0F766E)', color: '#ffffff', fontWeight: 800 }}>
-                        {unreadShiftNotifCount}
-                      </span>
-                    ) : shiftNotifications.length > 0 ? (
-                      <span className="nav-count-badge">{shiftNotifications.length}</span>
-                    ) : null}
-                  </span>
-                </button>
-              )}
               {user.role !== 'cashier' && isModuleVisible('items') && (
                 <button
                   type="button"
@@ -10404,6 +10599,18 @@ export function App() {
                   Wholesale Billing &amp; B2B Tax Invoices
                 </h1>
               </div>
+            ) : displayTab === 'wholesale-invoices' || activeTab === 'wholesale-invoices' ? (
+              <div className="top-wholesale-header-left">
+                <h1 className="top-wholesale-title" title="Wholesale Invoices">
+                  Wholesale Invoices
+                </h1>
+              </div>
+            ) : displayTab === 'wholesale-analysis' || activeTab === 'wholesale-analysis' ? (
+              <div className="top-wholesale-header-left">
+                <h1 className="top-wholesale-title" title="Wholesale Sales Analysis">
+                  Wholesale Sales Analysis
+                </h1>
+              </div>
             ) : displayTab === 'settings' || activeTab === 'settings' ? (
               <div className="top-settings-header-left">
                 <h1 className="top-settings-title" title="Business Configuration & Settings">
@@ -10477,26 +10684,23 @@ export function App() {
                 }}
                 showToast={(msg, type) => showToast(msg, type)}
               />
-              {user?.role !== 'cashier' && (
+              {user?.role !== 'cashier' && isModuleVisible('notifications') && (
                 <div className="top-notif-wrapper" ref={notifPopoverRef}>
                   <button
                     type="button"
-                    className={`top-notification-btn ${showTopNotifPopover ? 'active' : ''}`}
+                    className={`top-notification-btn ${activeTab === 'notifications' || showTopNotifPopover ? 'active' : ''}`}
                     aria-label="Notifications"
                     title={
                       unreadShiftNotifCount > 0
                         ? `${unreadShiftNotifCount} New Shift Notification${unreadShiftNotifCount > 1 ? 's' : ''}`
-                        : user?.role === 'cashier'
-                          ? 'Terminal Notifications'
-                          : totalStockAlerts > 0
-                            ? `${totalStockAlerts} Inventory Alert${totalStockAlerts > 1 ? 's' : ''} (${outOfStockItems.length} out of stock, ${lowStockItems.length} low stock)`
-                            : 'Notifications'
+                        : totalStockAlerts > 0
+                          ? `${totalStockAlerts} Inventory Alert${totalStockAlerts > 1 ? 's' : ''} (${outOfStockItems.length} out of stock, ${lowStockItems.length} low stock)`
+                          : 'Notifications & Shift Activity'
                     }
                     onClick={() => {
-                      setShowTopNotifPopover((prev) => !prev);
-                      if (!showTopNotifPopover) {
-                        loadNotifications();
-                      }
+                      setShowTopNotifPopover(false);
+                      setActiveTab('notifications');
+                      loadNotifications();
                     }}
                   >
                     <span className="notif-icon">
@@ -11693,12 +11897,8 @@ export function App() {
                                 const mrp = getItemMrp(item);
                                 const storePrice = item.priceMinor;
                                 const lineTaxable = storePrice * qty;
-                                const taxRateBp = item.taxRateBp || 0;
-                                const lineGst = isReturn ? 0 : Math.round((lineTaxable * taxRateBp) / 10000);
-                                const lineTotal = lineTaxable + lineGst;
-                                const unitGst = isReturn ? 0 : Math.round((storePrice * taxRateBp) / 10000);
-                                const unitFinalPrice = storePrice + unitGst;
-                                const lineSavings = isReturn ? 0 : Math.max(0, (mrp - unitFinalPrice) * qty);
+                                const lineTotal = lineTaxable;
+                                const lineSavings = isReturn ? 0 : Math.max(0, (mrp - storePrice) * qty);
                                 const availStock = isReturn ? qty : getAvailableStockUnits(item.id, item);
                                 const isMaxStock = isReturn || (!cartItem.isTemporary && availStock !== Infinity && qty >= availStock);
 
@@ -11864,26 +12064,6 @@ export function App() {
                                                 </button>
                                               </div>
                                             )}
-                                            {taxRateBp > 0 && !isReturn && (
-                                              <span
-                                                className="bento-cart-tax-badge"
-                                                style={{
-                                                  background: '#f0fdfa',
-                                                  color: '#0f766e',
-                                                  border: '1px solid #99f6e4',
-                                                  borderRadius: '4px',
-                                                  padding: '1px 5px',
-                                                  fontSize: '0.68rem',
-                                                  fontWeight: 750,
-                                                  letterSpacing: '0.2px',
-                                                  display: 'inline-flex',
-                                                  alignItems: 'center',
-                                                  gap: '2px',
-                                                }}
-                                              >
-                                                GST {taxRateBp / 100}% (+{formatRupees(lineGst)})
-                                              </span>
-                                            )}
                                             {/* Promotion Badge directly below the product title (clean, without full product name) */}
                                             {promoBadgeText && (
                                               <span
@@ -11956,29 +12136,21 @@ export function App() {
                                                 borderRadius: '5px',
                                               }}
                                             />
-                                            <button
-                                              type="button"
-                                              onClick={() => toggleLengthUnit(cartIdx)}
+                                            <span
                                               style={{
                                                 fontSize: '0.68rem',
                                                 padding: '2px 5px',
                                                 borderRadius: '4px',
                                                 background: '#f1f5f9',
                                                 border: '1px solid #cbd5e1',
-                                                cursor: 'pointer',
                                                 fontWeight: 700,
                                                 color: '#334155',
                                               }}
-                                              title={`Current: ${cartItem.lengthUnit === 'yd' ? 'Yards' : 'Metres'} (1 yd = 0.9144 m). Click to convert.`}
+                                              title="Metres"
                                             >
-                                              {cartItem.lengthUnit === 'yd' ? 'yd' : 'm'}
-                                            </button>
+                                              m
+                                            </span>
                                           </div>
-                                          <span style={{ fontSize: '0.65rem', color: '#64748b' }}>
-                                            {cartItem.lengthUnit === 'yd'
-                                              ? `≈ ${(qty * 0.9144).toFixed(2)} m`
-                                              : `≈ ${(qty / 0.9144).toFixed(2)} yd`}
-                                          </span>
                                         </div>
                                       ) : (
                                         <div className="bento-qty-stepper">
@@ -12022,11 +12194,6 @@ export function App() {
                                       <span className="bento-store-val mono" style={isReturn ? { color: '#dc2626', fontWeight: 700 } : undefined}>
                                         {isReturn ? `-${formatRupees(Math.abs(storePrice))}` : formatRupees(storePrice)}
                                       </span>
-                                      {!isReturn && taxRateBp > 0 && (
-                                        <span style={{ fontSize: '0.67rem', color: '#0f766e', fontWeight: 600 }} title={`Final unit price including ${taxRateBp / 100}% GST`}>
-                                          +GST: {formatRupees(unitFinalPrice)}
-                                        </span>
-                                      )}
                                     </div>
 
                                     {/* Col 5: Total Product Price */}
@@ -12289,19 +12456,6 @@ export function App() {
                             >
                               <span>💡</span>
                               <span>{promoEvalResult.nudges[0].message}</span>
-                            </div>
-                          )}
-
-                          {/* CONSOLIDATED OVERALL GST WITH TAX BREAKDOWN */}
-                          {Boolean(shop?.gstEnabled) && (
-                            <div className="bento-summary-row tax-row">
-                              <div className="tax-label-group">
-                                <span className="summary-label">{isExchangeActive ? 'New Items GST Tax' : 'Total GST Amount'}</span>
-                                <span className="tax-sub-breakdown">
-                                  (CGST: {formatRupees(cartCgstMinor)} + SGST: {formatRupees(cartSgstMinor)})
-                                </span>
-                              </div>
-                              <span className="summary-val mono tax-val">+{formatRupees(cartTaxMinor)}</span>
                             </div>
                           )}
 
@@ -14561,7 +14715,7 @@ export function App() {
               </div>
             )}
 
-            {/* TAB: WHOLESALE BILLING & B2B TAX INVOICES - STRICTLY ADMIN ONLY */}
+            {/* TAB: WHOLESALE BILLING & B2B TAX INVOICES */}
             {displayTab === 'wholesale' && user && user.role !== 'cashier' && (
               <div className="tab-content-wrapper" key={`wholesale-${selectedBranchScope}`}>
                 <WholesaleBillingView
@@ -14577,6 +14731,31 @@ export function App() {
                   }}
                   showToast={showToast}
                   onNavigateToSettings={() => setActiveTab('settings')}
+                  onNavigateToInvoices={() => setActiveTab('wholesale-invoices')}
+                />
+              </div>
+            )}
+
+            {/* TAB: WHOLESALE INVOICES & KHATA LEDGER */}
+            {displayTab === 'wholesale-invoices' && user && user.role !== 'cashier' && (
+              <div className="tab-content-wrapper" key={`wholesale-invoices-${selectedBranchScope}`}>
+                <WholesaleInvoicesView
+                  selectedBranch={selectedBranchScope}
+                  showToast={showToast}
+                  onRefreshData={async () => {
+                    loadItems();
+                    loadInvoices();
+                  }}
+                />
+              </div>
+            )}
+
+            {/* TAB: WHOLESALE SALES ANALYSIS */}
+            {displayTab === 'wholesale-analysis' && user && user.role !== 'cashier' && (
+              <div className="tab-content-wrapper" key={`wholesale-analysis-${selectedBranchScope}`}>
+                <WholesaleSalesAnalysisView
+                  selectedBranch={selectedBranchScope}
+                  showToast={showToast}
                 />
               </div>
             )}
@@ -14790,21 +14969,23 @@ export function App() {
                           </svg>
                           <span>Bulk Print Labels</span>
                         </button>
-                        <button
-                          id="convert-supplier-invoice-btn"
-                          className="btn btn-secondary product-catalog-action-btn convert-invoice-btn"
-                          onClick={() => setShowSupplierInvoiceConverter(true)}
-                          title="Import products directly from a Supplier Invoice (PDF, JPG, PNG)"
-                        >
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                            <polyline points="14 2 14 8 20 8" />
-                            <line x1="8" y1="13" x2="16" y2="13" />
-                            <line x1="8" y1="17" x2="16" y2="17" />
-                            <polyline points="10 9 9 9 8 9" />
-                          </svg>
-                          <span>Import from Supplier Invoice</span>
-                        </button>
+                        {isModuleVisible('items.supplier_invoice_import') && (
+                          <button
+                            id="convert-supplier-invoice-btn"
+                            className="btn btn-secondary product-catalog-action-btn convert-invoice-btn"
+                            onClick={() => setShowSupplierInvoiceConverter(true)}
+                            title="Import products directly from a Supplier Invoice (PDF, JPG, PNG)"
+                          >
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                              <polyline points="14 2 14 8 20 8" />
+                              <line x1="8" y1="13" x2="16" y2="13" />
+                              <line x1="8" y1="17" x2="16" y2="17" />
+                              <polyline points="10 9 9 9 8 9" />
+                            </svg>
+                            <span>Import from Supplier Invoice</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -15090,20 +15271,20 @@ export function App() {
                             </button>
                             <ToggleSwitch
                               id={`mobile-toggle-item-active-${i.id}`}
-                              checked={i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0)}
+                              checked={i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0)}
                               onChange={() => handleToggleItemActive(i)}
-                              disabled={!can(user?.role as any, 'items.write') || togglingItemId === i.id || (i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0 && i.active === false)}
+                              disabled={!can(user?.role as any, 'items.write') || togglingItemId === i.id || (i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0 && i.active === false)}
                               loading={togglingItemId === i.id}
                               title={
                                 !can(user?.role as any, 'items.write')
                                   ? "You don't have permission to change product status"
-                                  : (i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0)
+                                  : (i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0)
                                     ? 'Out of stock (Inactive) · Restock to activate'
                                     : i.active !== false
                                       ? 'Active · click to deactivate'
                                       : 'Inactive · click to activate'
                               }
-                              ariaLabel={i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0) ? 'Active' : 'Inactive'}
+                              ariaLabel={i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0) ? 'Active' : 'Inactive'}
                             />
                           </div>
                           <button
@@ -15272,7 +15453,7 @@ export function App() {
                                   {i.purchaseDate ? new Date(i.purchaseDate).toLocaleDateString('en-IN') : '—'}
                                 </td>
                                 <td className="col-nowrap">
-                                  {i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0) ? (
+                                  {i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0) ? (
                                     <span className="badge badge-emerald" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>Active</span>
                                   ) : (
                                     <span className="badge badge-amber" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>Inactive</span>
@@ -15322,20 +15503,20 @@ export function App() {
                                     </button>
                                     <ToggleSwitch
                                       id={`toggle-item-active-${i.id}`}
-                                      checked={i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0)}
+                                      checked={i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0)}
                                       onChange={() => handleToggleItemActive(i)}
-                                      disabled={!can(user?.role as any, 'items.write') || togglingItemId === i.id || (i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0 && i.active === false)}
+                                      disabled={!can(user?.role as any, 'items.write') || togglingItemId === i.id || (i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0 && i.active === false)}
                                       loading={togglingItemId === i.id}
                                       title={
                                         !can(user?.role as any, 'items.write')
                                           ? "You don't have permission to change product status"
-                                          : (i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0)
+                                          : (i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0)
                                             ? 'Out of stock (Inactive) · Restock to activate'
                                             : i.active !== false
                                               ? 'Active · click to deactivate'
                                               : 'Inactive · click to activate'
                                       }
-                                      ariaLabel={i.active !== false && !(i.trackStock !== false && (i.currentStockMilli ?? 0) <= 0) ? 'Active' : 'Inactive'}
+                                      ariaLabel={i.active !== false && !(i.trackStock !== false && ((i.totalStockMilli ?? i.currentStockMilli) ?? 0) <= 0) ? 'Active' : 'Inactive'}
                                     />
                                     <button
                                       className="btn btn-secondary btn-icon-delete"
@@ -16264,7 +16445,11 @@ export function App() {
                 }}
                 showToast={showToast}
                 onReloadItems={loadItems}
-                onOpenSupplierInvoiceConverter={() => setShowSupplierInvoiceConverter(true)}
+                onOpenSupplierInvoiceConverter={
+                  isModuleVisible('items.supplier_invoice_import')
+                    ? () => setShowSupplierInvoiceConverter(true)
+                    : undefined
+                }
               />
             )}
 
@@ -19104,95 +19289,6 @@ export function App() {
                         )}
                       </div>
                     )}
-
-                    {/* WhatsApp Bill Sharing Settings Card (Section 9.1 - Only in General tab) */}
-                    {activeSettingsTab === 'General' && (
-                      <div className="card settings-section">
-                        <div className="card-title" style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                          <span style={{ color: '#16a34a', display: 'inline-flex', alignItems: 'center' }}>
-                            <WhatsAppIcon size={20} />
-                          </span>
-                          <span style={{ fontWeight: 800, fontSize: '1.05rem', color: 'var(--text-main)' }}>WhatsApp Bill Sharing</span>
-                          <span style={{ fontSize: '0.8rem', color: '#94a3b8' }}>
-                            Configure click-to-chat WhatsApp receipts for POS checkout and invoice resends
-                          </span>
-                        </div>
-
-                        <form onSubmit={handleSaveSettings}>
-                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem', marginBottom: '1.25rem' }}>
-                            {/* Enable WhatsApp sharing */}
-                            <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
-                              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem', cursor: user?.role === 'owner' ? 'pointer' : 'default' }}>
-                                <input
-                                  type="checkbox"
-                                  style={{ width: '18px', height: '18px', marginTop: '2px', accentColor: '#16a34a' }}
-                                  disabled={user?.role !== 'owner'}
-                                  checked={settingsWhatsAppEnabled}
-                                  onChange={(e) => setSettingsWhatsAppEnabled(e.target.checked)}
-                                />
-                                <div>
-                                  <div style={{ fontWeight: 600, fontSize: '0.95rem' }}>Enable WhatsApp Sharing</div>
-                                  <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '2px' }}>
-                                    Show WhatsApp share button and options upon completing checkout
-                                  </div>
-                                </div>
-                              </label>
-                            </div>
-
-                            {/* Language selection */}
-                            <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
-                              <label style={{ fontWeight: 600, fontSize: '0.95rem', display: 'block', marginBottom: '6px' }}>
-                                Default Message Language
-                              </label>
-                              <select
-                                className="form-input"
-                                style={{ width: '100%' }}
-                                disabled={user?.role !== 'owner' || !settingsWhatsAppEnabled}
-                                value={settingsWhatsAppDefaultLang}
-                                onChange={(e) => setSettingsWhatsAppDefaultLang(e.target.value as 'en' | 'hi' | 'ta')}
-                              >
-                                <option value="en">English (EN)</option>
-                                <option value="hi">Hindi (हिन्दी)</option>
-                                <option value="ta">Tamil (தமிழ்)</option>
-                              </select>
-                              <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '4px' }}>
-                                Auto-composes customer message in this language
-                              </div>
-                            </div>
-
-                            {/* Include digital bill link */}
-                            <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
-                              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem', cursor: user?.role === 'owner' ? 'pointer' : 'default' }}>
-                                <input
-                                  type="checkbox"
-                                  style={{ width: '18px', height: '18px', marginTop: '2px', accentColor: '#16a34a' }}
-                                  disabled={user?.role !== 'owner' || !settingsWhatsAppEnabled}
-                                  checked={settingsWhatsAppIncludeLink}
-                                  onChange={(e) => setSettingsWhatsAppIncludeLink(e.target.checked)}
-                                />
-                                <div>
-                                  <div style={{ fontWeight: 600, fontSize: '0.95rem' }}>Include Digital Bill Link</div>
-                                  <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '2px' }}>
-                                    Append public web link to the online receipt in message
-                                  </div>
-                                </div>
-                              </label>
-                            </div>
-                          </div>
-
-                          {user?.role === 'owner' && (
-                            <button type="submit" className="btn btn-primary" disabled={isSavingSettings}>
-                              {isSavingSettings ? 'Saving...' : 'Save WhatsApp Settings'}
-                            </button>
-                          )}
-                        </form>
-                      </div>
-                    )}
-
-                    {/* Strict Multi-Tenant Data Isolation Banner (Settings Tab Only - General tab) */}
-                    {activeSettingsTab === 'General' && (
-                      <StrictIsolationBanner />
-                    )}
                   </div>
                 )}
               </div>
@@ -19857,11 +19953,15 @@ export function App() {
               setShowBulkImportModal(false);
               setBulkImportInitialRows(null);
             }}
-            onOpenSupplierInvoiceConverter={() => {
-              setShowBulkImportModal(false);
-              setBulkImportInitialRows(null);
-              setShowSupplierInvoiceConverter(true);
-            }}
+            onOpenSupplierInvoiceConverter={
+              isModuleVisible('items.supplier_invoice_import')
+                ? () => {
+                  setShowBulkImportModal(false);
+                  setBulkImportInitialRows(null);
+                  setShowSupplierInvoiceConverter(true);
+                }
+                : undefined
+            }
             onImportDone={() => {
               loadItems();
               loadCategories();
@@ -24120,7 +24220,7 @@ export function App() {
                               <circle cx="12" cy="12" r="3.5" />
                               <path d="M6 12h.01M18 12h.01" />
                             </svg>
-                            Cash Tendered:
+                            Cash Received:
                           </span>
                           <strong className="mono">{formatRupees(checkoutSuccess.tender.cashReceivedMinor)}</strong>
                         </div>
@@ -24274,6 +24374,13 @@ export function App() {
                       target="_blank"
                       rel="noreferrer"
                       className="btn btn-secondary checkout-action-btn"
+                      onClick={(e) => {
+                        // Desktop app: reprint straight to the printer. Browser: open the receipt as before.
+                        if (canSilentPrintReceipt()) {
+                          e.preventDefault();
+                          void silentPrintThermalReceipt(checkoutSuccess.invoiceId, { reprint: true });
+                        }
+                      }}
                     >
                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                         <polyline points="6 9 6 2 18 2 18 9"></polyline>

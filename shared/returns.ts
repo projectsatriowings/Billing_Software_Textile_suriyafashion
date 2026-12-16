@@ -26,6 +26,7 @@ export const REFUND_METHODS = [
 export interface ReturnLineInput {
   origLineId: string;
   itemId?: string | null;
+  variantId?: string | null;
   name: string;
   hsn?: string | null;
   unit?: string | null;
@@ -50,6 +51,7 @@ export interface ReturnLineInput {
 export interface CalculatedReturnLine {
   origLineId: string;
   itemId?: string | null;
+  variantId?: string | null;
   name: string;
   hsn?: string | null;
   unit?: string | null;
@@ -174,6 +176,7 @@ export function calcReturn(
     lines.push({
       origLineId: l.origLineId,
       itemId: l.itemId,
+      variantId: l.variantId ?? null,
       name: l.name,
       hsn: l.hsn,
       unit: l.unit,

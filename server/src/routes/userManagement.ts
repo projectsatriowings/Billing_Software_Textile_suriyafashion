@@ -5,6 +5,7 @@ import { hashPassword, newId, verifyPassword } from '../security.ts';
 import { parseEmail } from '../shopFields.ts';
 import { j, type DB } from '../db/index.ts';
 import { enqueueUserEmail, sendTestEmail, getOwnerEmailForTenant, enqueueDeletionAlertEmail } from '../services/mailer.ts';
+import { deleteUserSafely } from '../services/userDelete.ts';
 import { ensureDedicatedCounters } from './branches.ts';
 
 /**
@@ -1176,21 +1177,8 @@ export function registerUserManagement(r: Router) {
         detail: { name: mgr.name, email: mgr.email, role: 'manager', branchId: mgr.branch_id },
       });
 
-      // 2. Unassign from branches
-      await q.exec('UPDATE branches SET manager_id = NULL WHERE manager_id = ? OR id = ?', [mgr.id, mgr.branchId ?? mgr.branch_id]);
-
-      // 3. Clear non-cascading user references
-      await q.exec('UPDATE invoices SET whatsapp_last_sent_by = NULL WHERE whatsapp_last_sent_by = ?', [mgr.id]);
-      await q.exec('UPDATE stock_adjustments SET created_by = NULL WHERE created_by = ?', [mgr.id]);
-      await q.exec('UPDATE stock_counts SET created_by = NULL WHERE created_by = ?', [mgr.id]);
-      await q.exec('UPDATE stock_counts SET finalized_by = NULL WHERE finalized_by = ?', [mgr.id]);
-      await q.exec('UPDATE shifts SET closed_by = NULL WHERE closed_by = ?', [mgr.id]);
-      await q.exec('UPDATE shifts SET reviewed_by = NULL WHERE reviewed_by = ?', [mgr.id]);
-      await q.exec('UPDATE promotions SET created_by = NULL WHERE created_by = ?', [mgr.id]);
-      await q.exec('DELETE FROM email_logs WHERE user_id = ?', [mgr.id]);
-
-      // 4. Delete user
-      await q.exec('DELETE FROM users WHERE id = ? AND tenant_id = ?', [mgr.id, tenantId]);
+      // 2. Delete or deactivate manager safely while preserving historical audit/ledger records
+      await deleteUserSafely(q, tenantId, { id: mgr.id, name: mgr.name, branchId: mgr.branch_id });
     });
 
     // Send alert email to store owner
@@ -1315,12 +1303,11 @@ export function registerUserManagement(r: Router) {
 
       // 4. Delete linked counter login users
       const linked = await q.query<any>(
-        `SELECT id FROM users WHERE counter_id = ? OR (tenant_id = ? AND role = 'counter' AND (lower(username) = lower(?) OR lower(name) = lower(?)))`,
+        `SELECT id, name FROM users WHERE counter_id = ? OR (tenant_id = ? AND role = 'counter' AND (lower(username) = lower(?) OR lower(name) = lower(?)))`,
         [cnt.id, tenantId, cnt.login_username || cnt.loginUsername || '', cnt.name],
       );
       for (const lu of linked) {
-        await q.exec('DELETE FROM email_logs WHERE user_id = ?', [lu.id]);
-        await q.exec('DELETE FROM users WHERE id = ?', [lu.id]);
+        await deleteUserSafely(q, tenantId, { id: lu.id, name: lu.name || cnt.name });
       }
 
       // 5. Delete counter
@@ -1399,19 +1386,8 @@ export function registerUserManagement(r: Router) {
         detail: { name: csh.name, email: csh.email, role: 'cashier', branchId: csh.branch_id },
       });
 
-      // 2. Snapshot cashier name into bills, payments, and shifts
-      await q.exec('UPDATE invoices SET cashier_name_snapshot = COALESCE(cashier_name_snapshot, ?) WHERE created_by = ?', [csh.name, csh.id]);
-      await q.exec('UPDATE payments SET cashier_name_snapshot = COALESCE(cashier_name_snapshot, ?) WHERE created_by = ? OR user_id = ?', [csh.name, csh.id, csh.id]);
-      await q.exec('UPDATE shifts SET cashier_name_snapshot = COALESCE(cashier_name_snapshot, ?) WHERE user_id = ?', [csh.name, csh.id]);
-
-      // 3. Clear non-cascading references
-      await q.exec('UPDATE invoices SET whatsapp_last_sent_by = NULL WHERE whatsapp_last_sent_by = ?', [csh.id]);
-      await q.exec('UPDATE shifts SET closed_by = NULL WHERE closed_by = ?', [csh.id]);
-      await q.exec('UPDATE shifts SET reviewed_by = NULL WHERE reviewed_by = ?', [csh.id]);
-      await q.exec('DELETE FROM email_logs WHERE user_id = ?', [csh.id]);
-
-      // 4. Delete cashier
-      await q.exec('DELETE FROM users WHERE id = ? AND tenant_id = ?', [csh.id, tenantId]);
+      // 2. Snapshot cashier name, clear nullable references, and delete (or softly remove if NOT NULL history exists)
+      await deleteUserSafely(q, tenantId, { id: csh.id, name: csh.name, branchId: csh.branch_id });
     });
 
     // Send alert email to store owner

@@ -1771,9 +1771,19 @@ export const ProductMovementAnalysisView: React.FC<ProductMovementAnalysisViewPr
                             + Restock
                           </button>
                         ) : (
-                          <span style={{ fontSize: '0.74rem', color: '#94a3b8' }}>
-                            {p.movementStatus === 'non_moving' ? "Don't Reorder" : 'Stock OK'}
+                        p.currentStock < 0 ? (
+                          <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#dc2626', background: '#fef2f2', padding: '0.2rem 0.5rem', borderRadius: '6px', border: '1px solid #fecaca' }}>
+                            Negative Stock
                           </span>
+                        ) : p.movementStatus === 'non_moving' ? (
+                          <span style={{ fontSize: '0.74rem', color: '#94a3b8' }}>
+                            Don't Reorder
+                          </span>
+                        ) : (
+                          <span style={{ fontSize: '0.74rem', color: '#94a3b8' }}>
+                            Stock OK
+                          </span>
+                        )
                         )}
                       </td>
                     </tr>

@@ -64,7 +64,11 @@ export function registerInventory(r: Router) {
             COALESCE(NULLIF(TRIM(i.category), ''), 'Uncategorized') AS category,
             COALESCE(i.reorder_milli, 0) AS reorder_milli,
             COALESCE(i.cost_minor, 0) AS cost_minor,
-            COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)::bigint AS stock_milli
+            CASE
+              WHEN EXISTS (SELECT 1 FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id)
+              THEN COALESCE((SELECT SUM(v.stock_milli) FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id), 0)
+              ELSE COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)
+            END::bigint AS stock_milli
           FROM items i
           WHERE i.tenant_id = ? ${branchClause} AND i.active = true AND i.track_stock = true
         )
@@ -96,7 +100,11 @@ export function registerInventory(r: Router) {
         `WITH item_stock AS (
           SELECT 
             COALESCE(NULLIF(TRIM(i.category), ''), 'Uncategorized') AS category,
-            COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)::bigint AS stock_milli,
+            CASE
+              WHEN EXISTS (SELECT 1 FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id)
+              THEN COALESCE((SELECT SUM(v.stock_milli) FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id), 0)
+              ELSE COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)
+            END::bigint AS stock_milli,
             COALESCE(i.cost_minor, 0) AS cost_minor
           FROM items i
           WHERE i.tenant_id = ? ${branchClause} AND i.active = true AND i.track_stock = true
@@ -148,7 +156,11 @@ export function registerInventory(r: Router) {
             i.unit,
             i.reorder_milli,
             i.preferred_supplier_id,
-            COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)::bigint AS stock_milli
+            CASE
+              WHEN EXISTS (SELECT 1 FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id)
+              THEN COALESCE((SELECT SUM(v.stock_milli) FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id), 0)
+              ELSE COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)
+            END::bigint AS stock_milli
           FROM items i
           LEFT JOIN branches b ON b.id = i.branch_id AND b.tenant_id = i.tenant_id
           WHERE i.tenant_id = ? ${branchClause} AND i.active = true AND i.track_stock = true
@@ -385,13 +397,19 @@ export function registerInventory(r: Router) {
           i.hsn,
           i.unit,
           i.category,
+          c_main.name AS category_name,
+          c_sub.name AS subcategory_name,
           i.price_minor,
           COALESCE(i.cost_minor, 0) AS cost_minor,
           i.reorder_milli,
           i.preferred_supplier_id,
           p.name AS preferred_supplier_name,
           p.phone AS preferred_supplier_phone,
-          COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)::bigint AS stock_milli,
+          CASE
+            WHEN EXISTS (SELECT 1 FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id)
+            THEN COALESCE((SELECT SUM(v.stock_milli) FROM variants v WHERE v.product_id = i.id AND v.tenant_id = i.tenant_id), 0)
+            ELSE COALESCE((SELECT SUM(sm.qty_milli) FROM stock_moves sm WHERE sm.item_id = i.id AND sm.tenant_id = i.tenant_id AND (sm.branch_id IS NOT DISTINCT FROM i.branch_id)), 0)
+          END::bigint AS stock_milli,
           COALESCE((
             SELECT json_agg(json_build_object(
               'id', v.id,
@@ -415,6 +433,8 @@ export function registerInventory(r: Router) {
           i.updated_at
         FROM items i
         LEFT JOIN branches b ON b.id = i.branch_id AND b.tenant_id = i.tenant_id
+        LEFT JOIN categories c_main ON c_main.id = i.category_id AND c_main.tenant_id = i.tenant_id
+        LEFT JOIN categories c_sub ON c_sub.id = i.subcategory_id AND c_sub.tenant_id = i.tenant_id
         LEFT JOIN parties p ON p.id = i.preferred_supplier_id AND p.tenant_id = i.tenant_id AND (p.branch_id = i.branch_id OR p.branch_id IS NULL)
         ${whereSql}
       ),
@@ -464,7 +484,7 @@ export function registerInventory(r: Router) {
           imageUrl: r.imageUrl ?? r.image_url ?? null,
           hsn: r.hsn ?? null,
           unit: r.unit,
-          category: r.category ?? null,
+          category: (r.subcategoryName ?? r.subcategory_name ?? r.categoryName ?? r.category_name ?? r.category) ?? null,
           priceMinor: Number(r.priceMinor ?? r.price_minor ?? 0),
           costMinor: isAuthorizedForCost ? Number(r.costMinor ?? r.cost_minor ?? 0) : null,
           currentStockMilli: stockMilli,
@@ -510,48 +530,46 @@ export function registerInventory(r: Router) {
     const limit = Math.min(Math.max(V.int(ctx.query.limit ?? 50, 'Limit', { min: 1, max: 200 }), 1), 200);
     const offset = Math.max(V.int(ctx.query.offset ?? 0, 'Offset', { min: 0 }), 0);
 
+    let branchFilter = '';
+    const branchParams: unknown[] = [];
+    if (!scope.isSuperAdminAll && scope.branchId) {
+      branchFilter = ' AND (sm.branch_id = ? OR sm.branch_id IS NULL)';
+      branchParams.push(scope.branchId);
+    }
+
     let filterConditions = '';
     const filterParams: unknown[] = [];
 
-    if (!scope.isSuperAdminAll && scope.branchId) {
-      filterConditions += ' AND sm.branch_id = ?';
-      filterParams.push(scope.branchId);
-    }
     if (itemId) {
-      filterConditions += ' AND sm.item_id = ?';
+      filterConditions += ' AND item_id = ?';
       filterParams.push(itemId);
     }
     if (variantId) {
-      filterConditions += ' AND sm.variant_id = ?';
+      filterConditions += ' AND variant_id = ?';
       filterParams.push(variantId);
     }
     if (kind && kind !== 'ALL') {
-      filterConditions += ' AND sm.kind = ?';
+      filterConditions += ' AND kind = ?';
       filterParams.push(kind);
     }
     if (from) {
-      filterConditions += ' AND sm.created_at >= ?::timestamptz';
+      filterConditions += ' AND created_at >= ?::timestamptz';
       filterParams.push(from + 'T00:00:00Z');
     }
     if (to) {
-      filterConditions += ' AND sm.created_at <= ?::timestamptz';
+      filterConditions += ' AND created_at <= ?::timestamptz';
       filterParams.push(to + 'T23:59:59.999Z');
     }
     if (q) {
       filterConditions += ` AND (
-        lower(i.name) LIKE ? OR
-        lower(COALESCE(v.sku, i.sku, '')) LIKE ? OR
-        lower(COALESCE(v.barcode, i.barcode, '')) LIKE ? OR
-        lower(COALESCE(v.size, '')) LIKE ? OR
-        lower(COALESCE(inv.number, '')) LIKE ? OR
-        lower(COALESCE(pur.purchase_number, '')) LIKE ? OR
-        lower(COALESCE(pur.supplier_invoice_number, '')) LIKE ? OR
-        lower(COALESCE(cn.number, '')) LIKE ? OR
-        lower(COALESCE(adj.adjustment_number, '')) LIKE ? OR
-        lower(COALESCE(sc.count_number, '')) LIKE ?
+        lower(item_name) LIKE ? OR
+        lower(COALESCE(item_sku, '')) LIKE ? OR
+        lower(COALESCE(item_barcode, '')) LIKE ? OR
+        lower(COALESCE(variant_size, '')) LIKE ? OR
+        lower(COALESCE(ref_number, '')) LIKE ?
       )`;
       const wild = `%${q}%`;
-      filterParams.push(wild, wild, wild, wild, wild, wild, wild, wild, wild, wild);
+      filterParams.push(wild, wild, wild, wild, wild);
     }
 
     // CTE computes the partition-based running balance over chronological history
@@ -586,19 +604,19 @@ export function registerInventory(r: Router) {
           u.name AS user_name,
           COALESCE(inv.number, pur.purchase_number, pur.supplier_invoice_number, cn.number, adj.adjustment_number, sc.count_number, sm.ref_id) AS ref_number,
           SUM(sm.qty_milli) OVER (
-            PARTITION BY sm.branch_id, sm.item_id 
+            PARTITION BY COALESCE(sm.branch_id, i.branch_id), sm.item_id 
             ORDER BY sm.created_at ASC, sm.seq ASC
           )::bigint AS resulting_balance_milli,
           CASE 
             WHEN sm.variant_id IS NOT NULL THEN
               SUM(sm.qty_milli) OVER (
-                PARTITION BY sm.branch_id, sm.item_id, sm.variant_id 
+                PARTITION BY COALESCE(sm.branch_id, i.branch_id), sm.item_id, sm.variant_id 
                 ORDER BY sm.created_at ASC, sm.seq ASC
               )::bigint
             ELSE NULL
           END AS variant_resulting_balance_milli
         FROM stock_moves sm
-        JOIN items i ON i.id = sm.item_id AND i.tenant_id = sm.tenant_id AND i.branch_id = sm.branch_id
+        JOIN items i ON i.id = sm.item_id AND i.tenant_id = sm.tenant_id
         LEFT JOIN variants v ON v.id = sm.variant_id
         LEFT JOIN users u ON u.id = sm.user_id
         LEFT JOIN invoices inv ON inv.id = sm.ref_id AND sm.ref_type = 'invoice'
@@ -607,19 +625,19 @@ export function registerInventory(r: Router) {
         LEFT JOIN stock_adjustments adj ON adj.id = sm.ref_id AND sm.ref_type = 'adjustment'
         LEFT JOIN stock_counts sc ON sc.id = sm.ref_id AND sm.ref_type = 'stock_count'
         WHERE sm.tenant_id = ?
-        ${filterConditions}
+        ${branchFilter}
       )
     `;
 
     const totalRow = await ctx.db.one<{ total: number }>(
-      `${baseCte} SELECT COUNT(*)::int AS total FROM full_moves`,
-      [tenantId, ...filterParams],
+      `${baseCte} SELECT COUNT(*)::int AS total FROM full_moves WHERE 1=1 ${filterConditions}`,
+      [tenantId, ...branchParams, ...filterParams],
     );
     const total = Number(totalRow?.total ?? 0);
 
     const rows = await ctx.db.query(
-      `${baseCte} SELECT * FROM full_moves ORDER BY created_at DESC, seq DESC LIMIT ? OFFSET ?`,
-      [tenantId, ...filterParams, limit, offset],
+      `${baseCte} SELECT * FROM full_moves WHERE 1=1 ${filterConditions} ORDER BY created_at DESC, seq DESC LIMIT ? OFFSET ?`,
+      [tenantId, ...branchParams, ...filterParams, limit, offset],
     );
 
     const movesList = rows.map((m: any) => {

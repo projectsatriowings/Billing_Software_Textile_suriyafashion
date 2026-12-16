@@ -2743,4 +2743,234 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE store_credits ALTER COLUMN party_id DROP NOT NULL`,
     ],
   },
+  {
+    version: 99,
+    statements: [
+      `CREATE TABLE IF NOT EXISTS wholesale_invoices (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id),
+        branch_id TEXT,
+        number TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'sale' CHECK (kind IN ('sale', 'credit_note')),
+        status TEXT NOT NULL DEFAULT 'posted' CHECK (status IN ('posted', 'cancelled', 'voided')),
+        bdate TEXT NOT NULL,
+        wholesale_customer_id TEXT REFERENCES wholesale_customers(id),
+        customer_name TEXT,
+        customer_phone TEXT,
+        customer_gstin TEXT,
+        customer_state_code TEXT,
+        billing_address TEXT,
+        shipping_address TEXT,
+        contact_person TEXT,
+        place_state TEXT,
+        intra BOOLEAN NOT NULL DEFAULT TRUE,
+        apply_gst BOOLEAN NOT NULL DEFAULT TRUE,
+        subtotal_minor BIGINT NOT NULL DEFAULT 0,
+        line_discount_minor BIGINT NOT NULL DEFAULT 0,
+        bill_discount_minor BIGINT NOT NULL DEFAULT 0,
+        discount_minor BIGINT NOT NULL DEFAULT 0,
+        taxable_minor BIGINT NOT NULL DEFAULT 0,
+        cgst_minor BIGINT NOT NULL DEFAULT 0,
+        sgst_minor BIGINT NOT NULL DEFAULT 0,
+        igst_minor BIGINT NOT NULL DEFAULT 0,
+        round_off_minor BIGINT NOT NULL DEFAULT 0,
+        total_minor BIGINT NOT NULL DEFAULT 0,
+        paid_minor BIGINT NOT NULL DEFAULT 0,
+        balance_minor BIGINT NOT NULL DEFAULT 0,
+        payment_status TEXT NOT NULL DEFAULT 'unpaid',
+        payment_terms TEXT,
+        linked_wholesale_invoice_id TEXT,
+        share_token TEXT,
+        profile_snapshot JSONB,
+        custom JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS wholesale_invoices_tenant_number_uq ON wholesale_invoices (tenant_id, number)`,
+      `CREATE INDEX IF NOT EXISTS idx_wholesale_invoices_tenant_bdate ON wholesale_invoices (tenant_id, bdate DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_wholesale_invoices_cust ON wholesale_invoices (tenant_id, wholesale_customer_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_wholesale_invoices_branch ON wholesale_invoices (tenant_id, branch_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_wholesale_invoices_token ON wholesale_invoices (share_token) WHERE share_token IS NOT NULL`,
+      `CREATE TABLE IF NOT EXISTS wholesale_invoice_lines (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id),
+        wholesale_invoice_id TEXT NOT NULL REFERENCES wholesale_invoices(id) ON DELETE CASCADE,
+        pos INTEGER NOT NULL,
+        item_id TEXT,
+        orig_line_id TEXT,
+        name TEXT NOT NULL,
+        sku TEXT,
+        hsn TEXT,
+        unit TEXT,
+        qty_milli BIGINT NOT NULL,
+        cost_minor BIGINT NOT NULL DEFAULT 0,
+        price_minor BIGINT NOT NULL,
+        discount_minor BIGINT NOT NULL DEFAULT 0,
+        tax_rate_bp INTEGER NOT NULL DEFAULT 0,
+        taxable_minor BIGINT NOT NULL DEFAULT 0,
+        cgst_minor BIGINT NOT NULL DEFAULT 0,
+        sgst_minor BIGINT NOT NULL DEFAULT 0,
+        igst_minor BIGINT NOT NULL DEFAULT 0,
+        total_minor BIGINT NOT NULL DEFAULT 0,
+        profit_minor BIGINT NOT NULL DEFAULT 0
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_wholesale_inv_lines_inv ON wholesale_invoice_lines (wholesale_invoice_id, pos)`,
+      `CREATE INDEX IF NOT EXISTS idx_wholesale_inv_lines_item ON wholesale_invoice_lines (tenant_id, item_id)`,
+      `CREATE TABLE IF NOT EXISTS wholesale_payments (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id),
+        branch_id TEXT,
+        wholesale_invoice_id TEXT REFERENCES wholesale_invoices(id) ON DELETE CASCADE,
+        wholesale_customer_id TEXT REFERENCES wholesale_customers(id),
+        kind TEXT NOT NULL DEFAULT 'receipt' CHECK (kind IN ('receipt', 'refund')),
+        method TEXT NOT NULL,
+        amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
+        reference TEXT,
+        bdate TEXT,
+        note TEXT,
+        status TEXT NOT NULL DEFAULT 'posted',
+        created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_wholesale_payments_inv ON wholesale_payments (wholesale_invoice_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_wholesale_payments_cust ON wholesale_payments (tenant_id, wholesale_customer_id)`,
+      `INSERT INTO wholesale_invoices (
+        id, tenant_id, branch_id, number, kind, status, bdate, wholesale_customer_id,
+        customer_name, customer_phone, customer_gstin, customer_state_code,
+        billing_address, shipping_address, contact_person, place_state, intra, apply_gst,
+        subtotal_minor, line_discount_minor, bill_discount_minor, discount_minor,
+        taxable_minor, cgst_minor, sgst_minor, igst_minor, round_off_minor,
+        total_minor, paid_minor, balance_minor, payment_status, payment_terms,
+        linked_wholesale_invoice_id, share_token, profile_snapshot, custom, created_by, created_at, updated_at
+      )
+      SELECT
+        i.id, i.tenant_id, i.branch_id, i.number, i.kind, i.status, i.bdate,
+        COALESCE(i.wholesale_customer_id, CASE WHEN i.party_id IN (SELECT id FROM wholesale_customers) THEN i.party_id ELSE NULL END),
+        COALESCE(i.customer_name, i.party_name),
+        COALESCE(i.customer_phone, i.party_phone),
+        COALESCE(i.customer_gstin, i.custom->>'customerGstin'),
+        COALESCE(i.custom->>'customerStateCode', i.place_state),
+        i.custom->>'billingAddress',
+        COALESCE(i.custom->>'shippingAddress', i.custom->>'billingAddress'),
+        i.custom->>'contactPerson',
+        i.place_state,
+        i.intra,
+        COALESCE((i.cgst_minor + i.sgst_minor + i.igst_minor) > 0, TRUE),
+        i.subtotal_minor,
+        0,
+        i.discount_minor,
+        i.discount_minor,
+        i.taxable_minor,
+        i.cgst_minor,
+        i.sgst_minor,
+        i.igst_minor,
+        COALESCE(i.round_off_minor, 0),
+        i.total_minor,
+        i.paid_minor,
+        i.balance_minor,
+        COALESCE(i.payment_status, CASE WHEN i.balance_minor = 0 THEN 'paid' WHEN i.paid_minor > 0 THEN 'partial' ELSE 'unpaid' END),
+        i.custom->>'paymentTerms',
+        i.linked_invoice_id,
+        i.share_token,
+        i.profile_snapshot,
+        COALESCE(i.custom, '{}'::jsonb),
+        i.created_by,
+        i.created_at,
+        i.created_at
+      FROM invoices i
+      WHERE i.invoice_type = 'wholesale' OR i.number LIKE 'WH-%'
+      ON CONFLICT (id) DO NOTHING`,
+      `INSERT INTO wholesale_invoice_lines (
+        id, tenant_id, wholesale_invoice_id, pos, item_id, orig_line_id, name, sku, hsn, unit,
+        qty_milli, cost_minor, price_minor, discount_minor, tax_rate_bp,
+        taxable_minor, cgst_minor, sgst_minor, igst_minor, total_minor, profit_minor
+      )
+      SELECT
+        il.id,
+        il.tenant_id,
+        il.invoice_id,
+        il.pos,
+        il.item_id,
+        il.orig_line_id,
+        il.name,
+        it.sku,
+        il.hsn,
+        il.unit,
+        il.qty_milli,
+        COALESCE(it.cost_minor, 0),
+        il.price_minor,
+        il.discount_minor,
+        il.tax_rate_bp,
+        il.taxable_minor,
+        il.cgst_minor,
+        il.sgst_minor,
+        il.igst_minor,
+        il.total_minor,
+        il.taxable_minor - ROUND((il.qty_milli::numeric * COALESCE(it.cost_minor, 0)::numeric) / 1000.0)::bigint
+      FROM invoice_lines il
+      JOIN wholesale_invoices wi ON wi.id = il.invoice_id
+      LEFT JOIN items it ON it.id = il.item_id
+      ON CONFLICT (id) DO NOTHING`,
+      `INSERT INTO wholesale_payments (
+        id, tenant_id, branch_id, wholesale_invoice_id, wholesale_customer_id,
+        kind, method, amount_minor, reference, bdate, note, status, created_by, created_at
+      )
+      SELECT
+        p.id,
+        p.tenant_id,
+        p.branch_id,
+        p.invoice_id,
+        COALESCE(p.wholesale_customer_id, wi.wholesale_customer_id),
+        CASE WHEN p.kind = 'refund' THEN 'refund' ELSE 'receipt' END,
+        p.method,
+        p.amount_minor,
+        p.reference,
+        p.bdate,
+        p.note,
+        CASE WHEN p.status = 'reversed' THEN 'reversed' ELSE 'posted' END,
+        p.created_by,
+        p.created_at
+      FROM payments p
+      JOIN wholesale_invoices wi ON wi.id = p.invoice_id
+      WHERE p.amount_minor > 0
+      ON CONFLICT (id) DO NOTHING`,
+    ],
+  },
+  {
+    version: 100,
+    statements: [
+      `WITH to_sync AS (
+        SELECT il.id AS cn_line_id, orig.variant_id, il.qty_milli, i.tenant_id
+        FROM invoice_lines il
+        JOIN invoices i ON i.id = il.invoice_id
+        JOIN invoice_lines orig ON orig.id = il.orig_line_id
+        WHERE i.kind = 'credit_note'
+          AND i.status = 'posted'
+          AND i.number IN ('CN-1023', 'CN-1024')
+          AND il.restock = TRUE
+          AND il.variant_id IS NULL
+          AND orig.variant_id IS NOT NULL
+      ),
+      updated_variants AS (
+        UPDATE variants v
+        SET stock_milli = v.stock_milli + s.qty_milli, updated_at = now()
+        FROM to_sync s
+        WHERE v.id = s.variant_id AND v.tenant_id = s.tenant_id
+        RETURNING v.id
+      )
+      UPDATE invoice_lines il
+      SET variant_id = s.variant_id
+      FROM to_sync s
+      WHERE il.id = s.cn_line_id`,
+      `UPDATE invoice_lines il
+       SET cost_minor = it.cost_minor
+       FROM invoices i, items it
+       WHERE il.invoice_id = i.id
+         AND it.id = il.item_id
+         AND COALESCE(il.cost_minor, 0) = 0
+         AND COALESCE(it.cost_minor, 0) > 0
+         AND i.number IN ('SCH-1040', 'CN-1023', 'SCH-1041', 'SCH-1020', 'CN-1024', 'SCH-1042')`,
+    ],
+  },
 ];
