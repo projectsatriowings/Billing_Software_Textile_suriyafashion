@@ -2997,7 +2997,7 @@ export function App() {
     }, duration);
   }, [dismissToast]);
 
-  // Silent thermal receipt printing (A2Z desktop app only). Browsers and older desktop installs
+  // Silent thermal receipt printing (Atriowings desktop app only). Browsers and older desktop installs
   // do not have printInvoiceSilently, so for them this does nothing and the manual button is used.
   const autoPrintedInvoiceIdsRef = useRef<Set<string>>(new Set());
   const canSilentPrintReceipt = (): boolean =>

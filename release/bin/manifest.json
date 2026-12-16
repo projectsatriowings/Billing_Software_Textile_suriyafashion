@@ -1,50 +1,50 @@
 {
   "version": "0.1.0",
   "exe": {
-    "fileName": "A2Z Setup 0.1.0.exe",
-    "totalSize": 129807721,
-    "sha256": "30f3c500a9d13ec8e010443eebb4655b932589f440319a923a8b207e3b89ce64",
+    "fileName": "Atriowings Billing Software Setup 0.1.0.exe",
+    "totalSize": 129805854,
+    "sha256": "0d0cf6420e5ef43c65f2b8843d7cf22137f429c4dfad70f5ec75ee13d9b03275",
     "parts": [
       {
-        "name": "a2z-setup.part1",
+        "name": "atriowings-setup.part1",
         "size": 62914560
       },
       {
-        "name": "a2z-setup.part2",
+        "name": "atriowings-setup.part2",
         "size": 62914560
       },
       {
-        "name": "a2z-setup.part3",
-        "size": 3978601
+        "name": "atriowings-setup.part3",
+        "size": 3976734
       }
     ]
   },
   "zip": {
-    "fileName": "A2Z-Billing-Windows-Setup.zip",
-    "totalSize": 129816549,
-    "sha256": "67c3968f4b5fb61a461e34adbbf7295118ad0ab04a4f31583e290a12e0397fee",
+    "fileName": "Atriowings-Billing-Windows-Setup.zip",
+    "totalSize": 129814933,
+    "sha256": "6d97ec2938e16e4bf1c333b48f548f540d891f22c05e12c4b3b2744779f571fd",
     "parts": [
       {
-        "name": "a2z-zip.part1",
+        "name": "atriowings-zip.part1",
         "size": 62914560
       },
       {
-        "name": "a2z-zip.part2",
+        "name": "atriowings-zip.part2",
         "size": 62914560
       },
       {
-        "name": "a2z-zip.part3",
-        "size": 3987429
+        "name": "atriowings-zip.part3",
+        "size": 3985813
       }
     ]
   },
   "apk": {
-    "fileName": "A2Z-Billing.apk",
+    "fileName": "Atriowings-Billing.apk",
     "totalSize": 16571324,
     "sha256": "33dce1f265a126d449826fd826e9c3a866aa1135c9f21dacfd82f47c9c40a043",
     "parts": [
       {
-        "name": "a2z-apk.part1",
+        "name": "atriowings-apk.part1",
         "size": 16571324
       }
     ]

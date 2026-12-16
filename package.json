@@ -91,7 +91,7 @@
       "uninstallDisplayName": "Atriowings Billing Software",
       "installerIcon": "electron/assets/icon.ico",
       "uninstallerIcon": "electron/assets/icon.ico",
-      "artifactName": "A2Z Setup ${version}.${ext}"
+      "artifactName": "Atriowings Billing Software Setup ${version}.${ext}"
     }
   }
 }

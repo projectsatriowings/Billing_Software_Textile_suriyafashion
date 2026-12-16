@@ -56,9 +56,9 @@ try {
 # Copy output APK
 $outputApk = Join-Path $projectRoot "android\app\build\outputs\apk\release\app-release.apk"
 $releaseDir = Join-Path $projectRoot "release"
-$releaseApk = Join-Path $releaseDir "A2Z-Billing.apk"
+$releaseApk = Join-Path $releaseDir "Atriowings-Billing.apk"
 $destDir = Join-Path $projectRoot "client\public\downloads"
-$destApk = Join-Path $destDir "A2Z-Billing.apk"
+$destApk = Join-Path $destDir "Atriowings-Billing.apk"
 $distDownloadsDir = Join-Path $projectRoot "client\dist\downloads"
 
 if (Test-Path $outputApk) {
@@ -74,7 +74,7 @@ if (Test-Path $outputApk) {
         if (-not (Test-Path $distDownloadsDir)) {
             New-Item -ItemType Directory -Path $distDownloadsDir -Force | Out-Null
         }
-        Copy-Item -Path $outputApk -Destination (Join-Path $distDownloadsDir "A2Z-Billing.apk") -Force
+        Copy-Item -Path $outputApk -Destination (Join-Path $distDownloadsDir "Atriowings-Billing.apk") -Force
     }
 
     # Update split release parts and manifest.json so git/VPS deployments serve the exact same APK
