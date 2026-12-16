@@ -48,19 +48,23 @@ const exeMeta = splitFile(exeSrc, outDir, 'a2z-setup');
 const zipMeta = splitFile(zipSrc, outDir, 'a2z-zip');
 const apkMeta = splitFile(apkSrc, outDir, 'a2z-apk');
 
+// Keep the previous entry for any file that is not in release/ right now (e.g. the APK when only the
+// desktop installer was rebuilt), so its download keeps working.
+const previous = (() => { try { return JSON.parse(fs.readFileSync(path.join(outDir, 'manifest.json'), 'utf8')); } catch { return {}; } })();
+
 const manifest = {
   version: '0.1.0',
   exe: {
     fileName: 'A2Z Setup 0.1.0.exe',
-    ...exeMeta,
+    ...(exeMeta ?? previous.exe),
   },
   zip: {
     fileName: 'A2Z-Billing-Windows-Setup.zip',
-    ...zipMeta,
+    ...(zipMeta ?? previous.zip),
   },
   apk: {
     fileName: 'A2Z-Billing.apk',
-    ...apkMeta,
+    ...(apkMeta ?? previous.apk),
   },
 };
 
