@@ -119,16 +119,16 @@ export function registerVariants(r: Router) {
         [tenantId, productId],
       );
       const totalStockMilli = Number(totalStockRow?.total || 0);
-      const isTrackStock = (item.trackStock ?? item.track_stock) !== false;
-      if (isTrackStock && totalStockMilli > 0) {
-        await q.exec(`UPDATE items SET active = TRUE, deactivation_reason = NULL, updated_at = now() WHERE id = ?`, [productId]);
-      } else {
-        await syncItemStockStatus(q, tenantId, [productId], item.branchId ?? item.branch_id);
-      }
+        const isTrackStock = (item.trackStock ?? item.track_stock) !== false;
+        if (isTrackStock && totalStockMilli > 0) {
+          await q.exec(`UPDATE items SET active = TRUE, deactivation_reason = NULL, updated_at = now() WHERE id = ?`, [productId]);
+        } else {
+          await syncItemStockStatus(q, tenantId, [productId], item.branchId ?? item.branch_id);
+        }
 
-      await audit(q, ctx, { action: 'product.variants.save', entity: 'product', entityId: productId, detail: { count: savedVariants.length } });
-      return { variants: savedVariants.map(formatVariant) };
-    });
+        await audit(q, ctx, { action: 'product.variants.save', entity: 'product', entityId: productId, detail: { count: savedVariants.length } });
+        return { variants: savedVariants.map(formatVariant) };
+      });
   });
 
   // 3. Update a single variant
