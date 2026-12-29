@@ -2176,7 +2176,7 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE items ADD COLUMN IF NOT EXISTS category_id TEXT REFERENCES categories(id) ON DELETE SET NULL`,
       `ALTER TABLE items ADD COLUMN IF NOT EXISTS subcategory_id TEXT REFERENCES categories(id) ON DELETE SET NULL`,
       `ALTER TABLE items ADD COLUMN IF NOT EXISTS product_type TEXT NOT NULL DEFAULT 'retail'`,
-      `ALTER TABLE items ADD COLUMN IF NOT EXISTS material TEXT`,
+      `ALTER TABLE items ADD COLUMN IF NOT EXISTS product_materials TEXT`,
       `ALTER TABLE items ADD COLUMN IF NOT EXISTS design_pattern TEXT`,
       `ALTER TABLE items ADD COLUMN IF NOT EXISTS description TEXT`,
       `ALTER TABLE items ADD COLUMN IF NOT EXISTS mrp_minor BIGINT DEFAULT 0`,
