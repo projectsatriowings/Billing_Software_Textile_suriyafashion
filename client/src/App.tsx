@@ -2997,6 +2997,31 @@ export function App() {
     }, duration);
   }, [dismissToast]);
 
+  // Silent thermal receipt printing (Atriowings desktop app only). Browsers and older desktop installs
+  // do not have printInvoiceSilently, so for them this does nothing and the manual button is used.
+  const autoPrintedInvoiceIdsRef = useRef<Set<string>>(new Set());
+  const canSilentPrintReceipt = (): boolean =>
+    typeof (window as any).electronAPI?.printInvoiceSilently === 'function';
+  const silentPrintThermalReceipt = useCallback(async (invoiceId: string, opts: { reprint?: boolean } = {}) => {
+    const electronApi = (window as any).electronAPI;
+    if (!invoiceId || typeof electronApi?.printInvoiceSilently !== 'function') return false;
+    if (!opts.reprint) {
+      if (autoPrintedInvoiceIdsRef.current.has(invoiceId)) return true;
+      autoPrintedInvoiceIdsRef.current.add(invoiceId);
+    }
+    try {
+      const result = await electronApi.printInvoiceSilently({ invoiceId, paper: 'thermal80', reprint: Boolean(opts.reprint) });
+      if (result && result.success === false) {
+        showToast(`Receipt not printed: ${result.error || 'printer error'}. Use "Print Thermal Receipt".`, 'error');
+        return false;
+      }
+      return true;
+    } catch (err: any) {
+      showToast(`Receipt not printed: ${err?.message || 'printer error'}. Use "Print Thermal Receipt".`, 'error');
+      return false;
+    }
+  }, [showToast]);
+
   // Developer Mode Inactivity Auto-Lock (15 minutes of inactivity)
   useEffect(() => {
     if (!isDeveloperMode) return;
@@ -7018,6 +7043,9 @@ export function App() {
         setSuccessShareNote('');
         setSuccessPhoneError('');
         setShowWalkinWhatsapp(false);
+
+        // Print the thermal receipt immediately (desktop app), keeping the Bill Created popup open.
+        if (res.invoiceId) void silentPrintThermalReceipt(res.invoiceId);
       }
     } catch (err: any) {
       console.error('Checkout error:', err);
@@ -24350,6 +24378,13 @@ export function App() {
                       target="_blank"
                       rel="noreferrer"
                       className="btn btn-secondary checkout-action-btn"
+                      onClick={(e) => {
+                        // Desktop app: reprint straight to the printer. Browser: open the receipt as before.
+                        if (canSilentPrintReceipt()) {
+                          e.preventDefault();
+                          void silentPrintThermalReceipt(checkoutSuccess.invoiceId, { reprint: true });
+                        }
+                      }}
                     >
                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                         <polyline points="6 9 6 2 18 2 18 9"></polyline>

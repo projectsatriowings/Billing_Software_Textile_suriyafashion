@@ -39,28 +39,32 @@ function splitFile(srcPath, outDir, baseName, chunkSize = 60 * 1024 * 1024) {
 }
 
 const outDir = path.resolve('release', 'bin');
-const exeSrc = path.resolve('release', 'A2Z Setup 0.1.0.exe');
-const zipSrc = path.resolve('release', 'A2Z-Billing-Windows-Setup.zip');
-const apkSrc = path.resolve('release', 'A2Z-Billing.apk');
+const exeSrc = path.resolve('release', 'Atriowings Billing Software Setup 0.1.0.exe');
+const zipSrc = path.resolve('release', 'Atriowings-Billing-Windows-Setup.zip');
+const apkSrc = path.resolve('release', 'Atriowings-Billing.apk');
 
 console.log('Splitting files for Git distribution...');
-const exeMeta = splitFile(exeSrc, outDir, 'a2z-setup');
-const zipMeta = splitFile(zipSrc, outDir, 'a2z-zip');
-const apkMeta = splitFile(apkSrc, outDir, 'a2z-apk');
+const exeMeta = splitFile(exeSrc, outDir, 'atriowings-setup');
+const zipMeta = splitFile(zipSrc, outDir, 'atriowings-zip');
+const apkMeta = splitFile(apkSrc, outDir, 'atriowings-apk');
+
+// Keep the previous entry for any file that is not in release/ right now (e.g. the APK when only the
+// desktop installer was rebuilt), so its download keeps working.
+const previous = (() => { try { return JSON.parse(fs.readFileSync(path.join(outDir, 'manifest.json'), 'utf8')); } catch { return {}; } })();
 
 const manifest = {
   version: '0.1.0',
   exe: {
-    fileName: 'A2Z Setup 0.1.0.exe',
-    ...exeMeta,
+    fileName: 'Atriowings Billing Software Setup 0.1.0.exe',
+    ...(exeMeta ?? previous.exe),
   },
   zip: {
-    fileName: 'A2Z-Billing-Windows-Setup.zip',
-    ...zipMeta,
+    fileName: 'Atriowings-Billing-Windows-Setup.zip',
+    ...(zipMeta ?? previous.zip),
   },
   apk: {
-    fileName: 'A2Z-Billing.apk',
-    ...apkMeta,
+    fileName: 'Atriowings-Billing.apk',
+    ...(apkMeta ?? previous.apk),
   },
 };
 

@@ -63,8 +63,8 @@
   },
   "build": {
     "appId": "com.atriowing.billing",
-    "productName": "Atriowing Billing Software",
-    "copyright": "Copyright © 2026 Atriowing",
+    "productName": "Atriowings Billing Software",
+    "copyright": "Copyright © 2026 Atriowings",
     "directories": {
       "output": "release"
     },
@@ -87,7 +87,11 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Atriowing Billing Software"
+      "shortcutName": "Atriowings Billing Software",
+      "uninstallDisplayName": "Atriowings Billing Software",
+      "installerIcon": "electron/assets/icon.ico",
+      "uninstallerIcon": "electron/assets/icon.ico",
+      "artifactName": "Atriowings Billing Software Setup ${version}.${ext}"
     }
   }
 }

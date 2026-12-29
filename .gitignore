@@ -20,7 +20,7 @@ backups/
 release/*
 !release/bin/
 !release/bin/**
-!release/Install-A2Z.bat
+!release/Install-Atriowings.bat
 dist-electron/
 win-unpacked/
 *.exe
