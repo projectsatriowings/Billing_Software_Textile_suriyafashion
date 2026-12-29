@@ -15323,6 +15323,7 @@ export function App() {
                           <tr>
                             <th className="col-product-name col-sticky-name">Product Name</th>
                             <th className="col-nowrap">Category / Subcategory</th>
+                            <th className="col-nowrap">Material</th>
                             <th className="col-nowrap">HSN / SAC</th>
                             <th className="col-nowrap">Variants</th>
                             <th className="col-nowrap">Total Stock</th>
@@ -15372,6 +15373,9 @@ export function App() {
                                       <span style={{ fontSize: '0.72rem', color: '#475569' }}>↳ {i.subcategoryName}</span>
                                     )}
                                   </div>
+                                </td>
+                                <td className="col-nowrap" style={{ color: '#334155', fontWeight: 500 }}>
+                                  {i.material || '—'}
                                 </td>
                                 <td className="mono col-nowrap">
                                   {i.hsn ? (
