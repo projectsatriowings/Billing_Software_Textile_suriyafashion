@@ -18,6 +18,7 @@
     "electron:build": "node scripts/build-client.mjs && electron-builder --win",
     "start": "node --import tsx server/src/index.ts",
     "migrate": "node --import tsx server/src/migrate.ts",
+    "migration:create": "tsx server/src/db/create-migration.ts",
     "seed:demo": "node --import tsx server/src/seed-demo.ts",
     "test": "node --import tsx --test --test-concurrency=1 \"shared/test/*.test.ts\" \"server/test/*.test.ts\"",
     "backup": "node scripts/backup-db.mjs",
