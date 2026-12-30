@@ -15323,7 +15323,6 @@ export function App() {
                           <tr>
                             <th className="col-product-name col-sticky-name">Product Name</th>
                             <th className="col-nowrap">Category / Subcategory</th>
-                            <th className="col-nowrap">Product Materials</th>
                             <th className="col-nowrap">HSN / SAC</th>
                             <th className="col-nowrap">Variants</th>
                             <th className="col-nowrap">Total Stock</th>
@@ -15373,9 +15372,6 @@ export function App() {
                                       <span style={{ fontSize: '0.72rem', color: '#475569' }}>↳ {i.subcategoryName}</span>
                                     )}
                                   </div>
-                                </td>
-                                <td className="col-nowrap" style={{ color: '#334155', fontWeight: 500 }}>
-                                  {(i as any).productMaterials || i.material || '—'}
                                 </td>
                                 <td className="mono col-nowrap">
                                   {i.hsn ? (
@@ -15569,7 +15565,6 @@ export function App() {
                                           <thead>
                                             <tr style={{ background: '#f1f5f9', color: '#475569', textAlign: 'left', borderBottom: '1px solid #cbd5e1' }}>
                                               <th style={{ padding: '0.35rem 0.55rem' }}>Size</th>
-                                              <th style={{ padding: '0.35rem 0.55rem' }}>Product Materials</th>
                                               <th style={{ padding: '0.35rem 0.55rem' }}>SKU</th>
                                               <th style={{ padding: '0.35rem 0.55rem' }}>Barcode</th>
                                               <th style={{ padding: '0.35rem 0.55rem' }}>HSN</th>
@@ -15596,9 +15591,6 @@ export function App() {
                                               <tr key={v.id || vIdx} style={{ borderBottom: '1px solid #f1f5f9' }}>
                                                 <td style={{ padding: '0.35rem 0.55rem', fontWeight: 600 }}>
                                                   <span className="badge badge-slate" style={{ fontSize: '0.72rem' }}>{v.size || 'Free Size'}</span>
-                                                </td>
-                                                <td style={{ padding: '0.35rem 0.55rem', color: '#334155', fontWeight: 500 }}>
-                                                  {v.productMaterials || (i as any).productMaterials || i.material || '—'}
                                                 </td>
                                                 <td style={{ padding: '0.35rem 0.55rem', fontFamily: 'monospace', color: '#475569' }}>{v.sku || '—'}</td>
                                                 <td style={{ padding: '0.35rem 0.55rem', fontFamily: 'monospace', color: '#475569' }}>{v.barcode || '—'}</td>
