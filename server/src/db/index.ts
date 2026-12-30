@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MIGRATIONS } from './schema.ts';
 
 /**
@@ -213,15 +216,56 @@ export async function connectDb(): Promise<DB> {
   return connectPg(url);
 }
 
+interface MigrationEntry {
+  version: string;
+  description?: string;
+  statements: string[];
+}
+
+async function loadFileMigrations(): Promise<MigrationEntry[]> {
+  const migrationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'migrations');
+  if (!fs.existsSync(migrationsDir)) return [];
+
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((f) => /\.(ts|js|mjs)$/i.test(f) && !f.endsWith('.d.ts'))
+    .sort((a, b) => a.localeCompare(b));
+
+  const loaded: MigrationEntry[] = [];
+  for (const file of files) {
+    const mod = await import(pathToFileURL(path.join(migrationsDir, file)).href);
+    if (mod?.version == null || !Array.isArray(mod?.statements)) continue;
+    loaded.push({
+      version: String(mod.version),
+      description: typeof mod.description === 'string' ? mod.description : undefined,
+      statements: mod.statements,
+    });
+  }
+  return loaded.sort((a, b) => a.version.localeCompare(b.version));
+}
+
 /** Apply pending schema migrations (safe to run on every start; serialised with an advisory lock). */
-export async function migrate(db: DB): Promise<number[]> {
-  await db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
-  const applied: number[] = [];
+export async function migrate(db: DB): Promise<string[]> {
+  await db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+  await db.exec(`ALTER TABLE schema_migrations ALTER COLUMN version TYPE TEXT USING version::text`);
+
+  const legacyMigrations: MigrationEntry[] = MIGRATIONS.map((m) => ({
+    version: String(m.version),
+    statements: m.statements,
+  }));
+  const fileMigrations = await loadFileMigrations();
+  const allMigrations = [...legacyMigrations, ...fileMigrations];
+
+  const applied: string[] = [];
   await db.tx(async (q) => {
     await q.exec('SELECT pg_advisory_xact_lock(727274)');
-    const done = new Set((await q.query<{ version: number }>('SELECT version FROM schema_migrations')).map((r) => r.version));
-    for (const m of MIGRATIONS) {
-      if (done.has(m.version)) continue;
+    const done = new Set(
+      (await q.query<{ version: string | number }>('SELECT version FROM schema_migrations')).map((r) => String(r.version)),
+    );
+    const seen = new Set<string>();
+    for (const m of allMigrations) {
+      if (done.has(m.version) || seen.has(m.version)) continue;
+      seen.add(m.version);
       for (const stmt of m.statements) await q.exec(stmt);
       await q.exec('INSERT INTO schema_migrations(version) VALUES (?)', [m.version]);
       applied.push(m.version);
