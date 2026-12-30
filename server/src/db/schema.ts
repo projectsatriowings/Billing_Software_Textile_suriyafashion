@@ -2177,6 +2177,7 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE items ADD COLUMN IF NOT EXISTS subcategory_id TEXT REFERENCES categories(id) ON DELETE SET NULL`,
       `ALTER TABLE items ADD COLUMN IF NOT EXISTS product_type TEXT NOT NULL DEFAULT 'retail'`,
       `ALTER TABLE items ADD COLUMN IF NOT EXISTS product_materials TEXT`,
+      `ALTER TABLE items ADD COLUMN IF NOT EXISTS migration_test_column TEXT`,
       `ALTER TABLE items ADD COLUMN IF NOT EXISTS design_pattern TEXT`,
       `ALTER TABLE items ADD COLUMN IF NOT EXISTS description TEXT`,
       `ALTER TABLE items ADD COLUMN IF NOT EXISTS mrp_minor BIGINT DEFAULT 0`,
@@ -2973,4 +2974,10 @@ export const MIGRATIONS: Migration[] = [
          AND i.number IN ('SCH-1040', 'CN-1023', 'SCH-1041', 'SCH-1020', 'CN-1024', 'SCH-1042')`,
     ],
   },
+  {
+  version: 101,
+  statements: [
+    `ALTER TABLE items ADD COLUMN IF NOT EXISTS migration_test_column TEXT`,
+  ],
+},
 ];
